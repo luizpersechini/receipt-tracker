@@ -9,7 +9,13 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 
 from ..config import settings
-from ..schemas.gmail import FindReceiptsRequest, GmailImportRequest, ImportMatchRequest
+from ..schemas.gmail import (
+    FindReceiptsRequest,
+    GmailImportRequest,
+    GmailVendorCreate,
+    GmailVendorUpdate,
+    ImportMatchRequest,
+)
 from ..services import gmail_ingest
 
 router = APIRouter(prefix="/api/gmail", tags=["gmail"])
@@ -207,21 +213,120 @@ async def reset_labels(only_unimported: bool = Query(True)):
 async def gmail_search(
     q: str = Query(..., min_length=2, max_length=500, description="Gmail query"),
     max_results: int = Query(25, ge=1, le=100),
-    include_imported: bool = Query(False, description="Also list messages already imported"),
+    include_imported: bool = Query(
+        False, description="Also list e-mails whose receipt is already in the app"
+    ),
+    days: int = Query(
+        60, ge=0, le=3650, description="Look back this many days; 0 = no limit. "
+        "Ignored when the query has its own date operator."
+    ),
+    show_all: bool = Query(False, description="Also list e-mails that don't look like receipts"),
 ):
-    """Read-only Gmail search. Promotions/social are excluded and messages
-    already labelled as processed are hidden unless `include_imported`."""
+    """Read-only Gmail search for receipt e-mails. Promotions/social are
+    excluded; by default so are e-mails older than `days`, e-mails whose
+    receipt is already in the app, and e-mails that aren't receipts.
+    `hidden` in the response counts what the last two filters removed."""
     if not gmail_ingest.is_configured():
         raise HTTPException(status_code=400, detail="Gmail isn't connected.")
     from ..services import gmail_search as gs
 
     try:
         return JSONResponse(
-            await asyncio.to_thread(gs.search, q, max_results, include_imported=include_imported)
+            await asyncio.to_thread(
+                gs.search,
+                q,
+                max_results,
+                include_imported=include_imported,
+                days=days or None,
+                show_all=show_all,
+            )
         )
     except Exception as e:  # noqa: BLE001
         logger.exception("gmail search failed")
         raise HTTPException(status_code=502, detail=f"Gmail search failed: {e}")
+
+
+# ─── Saved vendors (senders whose receipts always come by e-mail) ───────────
+
+
+@router.get("/vendors")
+async def gmail_vendors_list():
+    from ..services import gmail_vendors as gv
+
+    return JSONResponse({"vendors": await asyncio.to_thread(gv.list_vendors)})
+
+
+@router.post("/vendors")
+async def gmail_vendors_add(body: GmailVendorCreate):
+    from ..services import gmail_vendors as gv
+
+    try:
+        return JSONResponse(await asyncio.to_thread(gv.add, body.name, body.query))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/vendors/check")
+async def gmail_vendors_check(
+    days: int = Query(60, ge=0, le=3650),
+    include_imported: bool = Query(False),
+    show_all: bool = Query(False),
+):
+    """Run every saved vendor's query and list the receipts not yet in the
+    app, newest first. Read-only."""
+    if not gmail_ingest.is_configured():
+        raise HTTPException(status_code=400, detail="Gmail isn't connected.")
+    from ..services import gmail_search as gs
+
+    try:
+        return JSONResponse(
+            await asyncio.to_thread(
+                gs.check_vendors,
+                days=days or None,
+                include_imported=include_imported,
+                show_all=show_all,
+            )
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.exception("gmail vendor check failed")
+        raise HTTPException(status_code=502, detail=f"Gmail search failed: {e}")
+
+
+@router.post("/vendors/learn")
+async def gmail_vendors_learn():
+    """Seed the saved-vendor list from e-mails already imported. Reads
+    Gmail; writes only the local vendor list."""
+    if not gmail_ingest.is_configured():
+        raise HTTPException(status_code=400, detail="Gmail isn't connected.")
+    from ..services import gmail_search as gs
+
+    try:
+        return JSONResponse(await asyncio.to_thread(gs.learn_vendors_from_mailbox))
+    except Exception as e:  # noqa: BLE001
+        logger.exception("gmail vendor learn failed")
+        raise HTTPException(status_code=502, detail=f"Gmail search failed: {e}")
+
+
+@router.put("/vendors/{vendor_id}")
+async def gmail_vendors_update(vendor_id: int, body: GmailVendorUpdate):
+    from ..services import gmail_vendors as gv
+
+    try:
+        v = await asyncio.to_thread(gv.update, vendor_id, name=body.name, query=body.query)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if v is None:
+        raise HTTPException(status_code=404, detail="Saved vendor not found")
+    return JSONResponse(v)
+
+
+@router.delete("/vendors/{vendor_id}")
+async def gmail_vendors_delete(vendor_id: int):
+    from ..services import gmail_vendors as gv
+
+    if not await asyncio.to_thread(gv.delete, vendor_id):
+        raise HTTPException(status_code=404, detail="Saved vendor not found")
+    return JSONResponse({"success": True})
 
 
 @router.post("/import")
@@ -235,7 +340,9 @@ async def gmail_import(body: GmailImportRequest):
 
     try:
         async with _ocr_semaphore:
-            result = await asyncio.to_thread(gs.import_message, body.message_id, body.attachment_ids)
+            result = await asyncio.to_thread(
+                gs.import_message, body.message_id, body.attachment_ids, force=body.force
+            )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:  # noqa: BLE001
@@ -303,6 +410,7 @@ async def gmail_import_and_match(body: ImportMatchRequest):
                 body.transaction_index,
                 body.message_id,
                 body.attachment_ids,
+                force=body.force,
             )
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))

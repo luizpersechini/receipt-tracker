@@ -74,6 +74,10 @@ src/
     folder_watcher.py      inbox scan/watchdog + PDF rasterisation
     pdf_render.py          PyMuPDF wrapper for PDF → PIL image
     gmail_ingest.py        Gmail API client + Uber receipt parser
+    gmail_search.py        any-vendor Gmail search/import + per-line finder
+    gmail_dedupe.py        "is this e-mail's receipt already in the app?"
+    gmail_vendors.py       saved Gmail vendors (data/gmail_vendors.json)
+    typesafe_gmail_filter.py  opt-in Jev "is this a receipt?" judge
     uber_csv.py            Uber trip-history CSV importer
     fx_fetcher.py          AwesomeAPI FX rates with daily cache
     report_generator.py    openpyxl expense-report generator

@@ -237,9 +237,20 @@ reasons; the best one is pre-ticked when it scores ≥70%. **Import and
 match selected** imports each ticked email (attachments, else the HTML
 body rendered to PDF), runs OCR, creates a manual match between the first
 usable receipt row and the line, labels the message processed, and
-reloads the board. Lines you leave on "None of these" are untouched. The
-free-text **Search Gmail** card on the Receipts side panel remains for
-manual digging; it imports without matching.
+reloads the board. Lines you leave on "None of these" are untouched.
+
+A candidate whose receipt is already in the app (uploaded, scanned or
+imported earlier — see the duplicate checks in `docs/api.md`) is marked
+"in app as #id". Confirming it does not import a second copy: the existing
+receipt is matched to the line when it is still unmatched, and reported
+when it is already matched elsewhere.
+
+The **Search Gmail** card on the Receipts side panel remains for manual
+digging; it imports without matching. It looks back 60 days by default,
+hides e-mails whose receipt is already in the app and e-mails that aren't
+receipts (both can be shown with a checkbox), and keeps a list of saved
+vendors: one click searches a vendor, **Check all vendors** sweeps them all
+for new receipts.
 
 ## Justifying open items (no receipt)
 

@@ -15,7 +15,7 @@ def _b64(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).decode()
 
 
-def _msg(mid, *, subject="Your receipt", atts=(), html=None, labels=()):
+def _msg(mid, *, subject="Your receipt", atts=(), html=None, labels=(), sender="invoice@x.com", snippet="snip"):
     parts = []
     for i, (fname, mime) in enumerate(atts):
         parts.append({"mimeType": mime, "filename": fname, "body": {"attachmentId": f"att{i}", "size": 123}})
@@ -25,11 +25,11 @@ def _msg(mid, *, subject="Your receipt", atts=(), html=None, labels=()):
         "id": mid,
         "threadId": f"t{mid}",
         "internalDate": "1788831858000",  # 2026-09-08T01:44 UTC
-        "snippet": "snip",
+        "snippet": snippet,
         "labelIds": list(labels),
         "payload": {
             "mimeType": "multipart/mixed",
-            "headers": [{"name": "From", "value": "invoice@x.com"}, {"name": "Subject", "value": subject}],
+            "headers": [{"name": "From", "value": sender}, {"name": "Subject", "value": subject}],
             "parts": parts,
         },
     }
@@ -88,7 +88,7 @@ class _Exec:
         return self.v
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "db_path", tmp_path / "t.db")
     monkeypatch.setattr(settings, "receipts_dir", tmp_path / "receipts")
@@ -114,7 +114,7 @@ def test_query_for_charge_words_and_window():
     assert gs.query_for_charge("OLLAMA", "2026-09-06") == "OLLAMA after:2026/09/02 before:2026/09/13"
 
 
-def test_search_lists_attachments_and_imported_flag(monkeypatch):
+def test_search_lists_attachments_and_imported_flag(env, monkeypatch):
     svc = FakeGmail(
         [
             _msg("a", atts=[("Receipt.pdf", "application/pdf"), ("logo.gif", "image/gif")], labels=["L1"]),
@@ -122,8 +122,9 @@ def test_search_lists_attachments_and_imported_flag(monkeypatch):
         ],
         labels=[{"id": "L1", "name": settings.gmail_processed_label}],
     )
-    out = gs.search("receipt", 10, service=svc)
+    out = gs.search("receipt", 10, show_all=True, service=svc)
     assert "-category:promotions" in svc.queries[0]
+    assert "newer_than:60d" in svc.queries[0]
     a, b = out["messages"]
     assert a["imported"] is True and b["imported"] is False
     assert [x["filename"] for x in a["attachments"]] == ["Receipt.pdf"]  # gif dropped
@@ -153,8 +154,11 @@ def test_import_default_takes_only_the_preferred_attachment(env, monkeypatch):
     monkeypatch.setattr(gs, "_ocr", lambda p: [{"metadata": {"vendor_name": "A"}, "crop": None}])
     out = gs.import_message("m7", service=svc)
     assert len(out["files"]) == 1 and out["files"][0].endswith("_Receipt-1.pdf")
-    # explicit ids still import both
-    out2 = gs.import_message("m7", ["att0", "att1"], service=svc)
+    # the same e-mail again is a duplicate, not a second set of rows…
+    again = gs.import_message("m7", ["att0", "att1"], service=svc)
+    assert again["files"] == [] and again["duplicate_of"]["reason"] == "same e-mail"
+    # …unless forced; explicit ids then import both files
+    out2 = gs.import_message("m7", ["att0", "att1"], service=svc, force=True)
     assert len(out2["files"]) == 2
 
 
@@ -235,13 +239,29 @@ def test_router_search_and_import(env, monkeypatch):
     assert c.get("/api/gmail/search", params={"q": "abc"}).status_code == 400
 
     monkeypatch.setattr(gmail_ingest, "is_configured", lambda: True)
-    monkeypatch.setattr(gs, "search", lambda q, n, include_imported=False: {"query": q, "messages": [], "n": n, "inc": include_imported})
+    monkeypatch.setattr(
+        gs,
+        "search",
+        lambda q, n, include_imported=False, days=None, show_all=False: {
+            "query": q, "messages": [], "n": n, "inc": include_imported, "days": days, "all": show_all,
+        },
+    )
     r = c.get("/api/gmail/search", params={"q": "ollama", "max_results": 5, "include_imported": "true"})
-    assert r.status_code == 200 and r.json() == {"query": "ollama", "messages": [], "n": 5, "inc": True}
+    assert r.status_code == 200
+    assert r.json() == {"query": "ollama", "messages": [], "n": 5, "inc": True, "days": 60, "all": False}
+    # days=0 means "no limit"; show_all travels
+    r = c.get("/api/gmail/search", params={"q": "ollama", "days": 0, "show_all": "true"})
+    assert r.json()["days"] is None and r.json()["all"] is True
 
-    monkeypatch.setattr(gs, "import_message", lambda mid, ids: {"message_id": mid, "files": [], "receipts": [], "ids": ids})
+    monkeypatch.setattr(
+        gs,
+        "import_message",
+        lambda mid, ids, force=False: {"message_id": mid, "files": [], "receipts": [], "ids": ids, "force": force},
+    )
     r = c.post("/api/gmail/import", json={"message_id": "m1", "attachment_ids": ["a"]})
-    assert r.status_code == 200 and r.json()["ids"] == ["a"]
+    assert r.status_code == 200 and r.json()["ids"] == ["a"] and r.json()["force"] is False
+    r = c.post("/api/gmail/import", json={"message_id": "m1", "force": True})
+    assert r.json()["force"] is True
     assert c.post("/api/gmail/import", json={}).status_code == 422
 
 
@@ -376,6 +396,163 @@ def test_router_find_receipts_skips_matched_credit_and_cancelled(env, monkeypatc
     assert seen["idx"] == []
     assert c.post("/api/gmail/find-receipts", json={"statement_id": 999}).status_code == 404
 
-    monkeypatch.setattr(gs, "import_and_match", lambda s, i, m, a: {"match_id": 7, "receipts": []})
+    monkeypatch.setattr(gs, "import_and_match", lambda s, i, m, a, force=False: {"match_id": 7, "receipts": []})
     r = c.post("/api/gmail/import-and-match", json={"statement_id": sid, "transaction_index": 0, "message_id": "m"})
     assert r.status_code == 200 and r.json()["match_id"] == 7
+
+
+# ─── date window ─────────────────────────────────────────────────────────────
+
+
+def test_build_query_adds_window_unless_query_has_its_own_date():
+    assert "newer_than:60d" in gs.build_query("anthropic", days=60)
+    for q in ("anthropic after:2026/09/04", "x newer_than:7d", "x before:2026/01/01", "x OLDER_THAN:1y"):
+        assert "newer_than:60d" not in gs.build_query(q, days=60)
+    assert "newer_than" not in gs.build_query("anthropic", days=None)
+    assert "newer_than" not in gs.build_query("anthropic", days=0)
+
+
+# ─── already in the app ──────────────────────────────────────────────────────
+
+
+def _index(*rows):
+    from src.services.gmail_dedupe import ReceiptIndex
+
+    return ReceiptIndex(
+        [
+            {"id": i + 1, "filename": f, "description": d, "metadata": json.dumps(m), "match_status": "unmatched"}
+            for i, (f, d, m) in enumerate(rows)
+        ]
+    )
+
+
+def _summary(**kw):
+    base = {"id": "mX", "date": "2026-09-08", "from": "Anthropic <billing@x.com>", "subject": "hello", "attachments": []}
+    return {**base, **kw}
+
+
+def test_existing_by_message_id_file_name_and_reference():
+    idx = _index(
+        ("gmail_20261102_200336_1_Receipt-2395-1174-8664.pdf", "Gmail: x", {"gmail_message_id": "m1"}),
+        ("receipt_20260820_171043_Receipt-2926-2866-7032_p1.png", None, {}),
+        ("receipt_20260601_145614_scan.png", "imported from folder scan", {"ocr_text": "Invoice number NNU4NMUN 0012\nTotal"}),
+    )
+    assert idx.find_for_email(_summary(id="m1"))["reason"] == "same e-mail"
+    hit = idx.find_for_email(_summary(attachments=[{"filename": "Receipt-2926-2866-7032.pdf"}]))
+    assert hit["receipt_id"] == 2 and hit["reason"] == "same file name"
+    hit = idx.find_for_email(_summary(subject="Your invoice NNU4NMUN-0012 is ready"))
+    assert hit["receipt_id"] == 3 and hit["reason"] == "same reference number"
+
+
+def test_existing_ignores_generic_names_dates_and_upload_timestamps():
+    idx = _index(
+        ("receipt_20260701_101010_invoice.pdf", "note 2026-07-01", {"ocr_text": "paid 2026-07-01 ref 123"}),
+    )
+    # generic attachment name, a date in the subject, and digits that only
+    # exist in the app's own filename timestamp must not count as evidence
+    assert idx.find_for_email(_summary(attachments=[{"filename": "invoice.pdf"}])) is None
+    assert idx.find_for_email(_summary(subject="Login link 2026-07-01 18:00")) is None
+    assert idx.find_for_email(_summary(subject="Ticket 20260701101010")) is None
+
+
+def test_existing_by_amount_date_and_vendor():
+    idx = _index(("receipt_1_a.png", None, {"vendor_name": "Anthropic, PBC", "date": "2026-09-07", "total_amount": 550.0}))
+    s = _summary(subject="Your receipt from Anthropic")
+    assert idx.find_for_email(s, [10.0, 550.0])["reason"] == "same amount, date and vendor"
+    assert idx.find_for_email(s, [549.0]) is None  # other amount
+    assert idx.find_for_email({**s, "date": "2026-10-08"}, [550.0]) is None  # next month's charge
+    assert idx.find_for_email({**s, "from": "x@y.com", "subject": "Your receipt"}, [550.0]) is None  # other vendor
+
+
+def test_find_for_receipt_matches_vendor_total_date():
+    idx = _index(("a.png", None, {"vendor_name": "Anthropic, PBC", "date": "2026-09-07", "total_amount": 550.0, "currency": "USD"}))
+    assert idx.find_for_receipt({"vendor_name": "Anthropic", "date": "2026-09-08", "total_amount": 550.0})["receipt_id"] == 1
+    assert idx.find_for_receipt({"vendor_name": "Anthropic", "date": "2026-09-08", "total_amount": 550.0, "currency": "BRL"}) is None
+    assert idx.find_for_receipt({"vendor_name": "Ollama", "date": "2026-09-07", "total_amount": 550.0}) is None
+    assert idx.find_for_receipt({"vendor_name": "Anthropic", "date": "2026-09-12", "total_amount": 550.0}) is None
+    assert idx.find_for_receipt({"vendor_name": "Unknown", "error": "x"}) is None
+
+
+def test_search_hides_in_app_and_non_receipts_and_counts_them(env):
+    env.save_receipt("receipt_20260820_171043_Receipt-1111-2222-3333.pdf", "/x", {"vendor_name": "A"})
+    svc = FakeGmail(
+        [
+            _msg("dup", subject="Your receipt #1111-2222-3333", atts=[("Receipt-1111-2222-3333.pdf", "application/pdf")]),
+            _msg("new", subject="Your receipt #9999-8888-7777", atts=[("Receipt-9999-8888-7777.pdf", "application/pdf")]),
+            _msg("news", subject="Your cache hit rate is low", html="<p>tips</p>"),
+            _msg("body", subject="Pagamento confirmado", html="<p>Total R$ 13,67</p>"),
+        ]
+    )
+    out = gs.search("x", 10, service=svc)
+    assert [m["id"] for m in out["messages"]] == ["new", "body"]
+    assert out["hidden"] == {"in_app": 1, "not_receipt": 1}
+    assert all(m["receipt_like"] and m["existing_receipt"] is None for m in out["messages"])
+
+    out = gs.search("x", 10, include_imported=True, show_all=True, service=svc)
+    by = {m["id"]: m for m in out["messages"]}
+    assert set(by) == {"dup", "new", "news", "body"} and out["hidden"] == {"in_app": 0, "not_receipt": 0}
+    assert by["dup"]["existing_receipt"]["reason"] == "same file name"
+    assert by["news"]["receipt_like"] is False and by["body"]["receipt_like"] is True
+
+
+def test_looks_like_receipt_rule():
+    yes = lambda s, a=(): gs.looks_like_receipt(s, a)[0]  # noqa: E731
+    assert yes({"subject": "hi", "attachments": [{"filename": "Receipt-1.pdf"}]})
+    assert yes({"subject": "Your invoice", "attachments": [{"filename": "doc.pdf"}]})
+    assert yes({"subject": "Seu pedido foi confirmado", "attachments": []}, [169.9])
+    assert not yes({"subject": "Seu pedido foi confirmado", "attachments": []})  # no amount
+    assert not yes({"subject": "September transaction summary", "attachments": []}, [550.0])
+    assert not yes({"subject": "Weekly digest", "attachments": [{"filename": "photo.png"}]})
+
+
+# ─── duplicate guard at import ───────────────────────────────────────────────
+
+
+def test_import_skips_email_already_in_app_before_ocr(env, monkeypatch):
+    env.save_receipt("receipt_20260820_171043_Receipt-1111-2222-3333.pdf", "/x", {"vendor_name": "A"})
+    svc = FakeGmail(
+        [_msg("m1", atts=[("Receipt-1111-2222-3333.pdf", "application/pdf")])],
+        attachments={("m1", "att0"): b"%PDF"},
+    )
+    monkeypatch.setattr(gs, "_ocr", lambda p: pytest.fail("OCR must not run for a known duplicate"))
+    out = gs.import_message("m1", service=svc)
+    assert out["receipts"] == [] and out["files"] == []
+    assert out["duplicate_of"]["receipt_id"] == 1
+    assert svc.modified and svc.modified[0][0] == "m1"  # labelled, so it stops showing up
+    assert len(env.get_all_receipts()) == 1 and not list(settings.receipts_dir.glob("gmail_*"))
+
+
+def test_import_drops_duplicate_found_after_ocr_and_force_overrides(env, monkeypatch):
+    env.save_receipt("photo.heic", "/x", {"vendor_name": "Rei do Mate", "date": "2026-09-05", "total_amount": 60.0, "currency": "BRL"})
+    svc = FakeGmail([_msg("m2", subject="Comprovante", atts=[("doc.pdf", "application/pdf")])], attachments={("m2", "att0"): b"%PDF"})
+    meta = {"vendor_name": "REI DO MATE", "date": "2026-09-05", "total_amount": 60.0, "currency": "BRL"}
+    monkeypatch.setattr(gs, "_ocr", lambda p: [{"metadata": dict(meta), "crop": None}])
+    out = gs.import_message("m2", service=svc)
+    assert out["receipts"] == [] and out["duplicate_of"]["reason"] == "same vendor, total and date"
+    assert not list(settings.receipts_dir.glob("gmail_*"))  # the downloaded copy is removed
+    assert svc.modified  # still labelled
+
+    forced = gs.import_message("m2", service=svc, force=True)
+    assert len(forced["receipts"]) == 1 and forced["duplicate_of"] is None
+    saved = json.loads(env.get_receipt_by_id(forced["receipts"][0]["receipt_id"])["metadata"])
+    assert saved["gmail_message_id"] == "m2" and saved["gmail_from"] == "invoice@x.com"
+
+
+def test_import_and_match_reuses_unmatched_existing_receipt(env, monkeypatch):
+    rid = env.save_receipt("receipt_20260820_171043_Receipt-1111-2222-3333.pdf", "/x", {"vendor_name": "A"})
+    sid = env.save_statement("s.pdf", "/s", [{"date": "2026-09-08", "description": "A", "amount": 5.0}])
+    svc = FakeGmail([_msg("m1", atts=[("Receipt-1111-2222-3333.pdf", "application/pdf")])], attachments={("m1", "att0"): b"x"})
+    monkeypatch.setattr(gs, "_ocr", lambda p: pytest.fail("no OCR"))
+    out = gs.import_and_match(sid, 0, "m1", service=svc)
+    assert out["matched_existing"] is True and out["match_id"] and out["warning"] is None
+    assert env.get_receipt_by_id(rid)["match_status"] == "matched"
+    # second time the receipt is taken: report it, don't match again
+    out = gs.import_and_match(sid, 0, "m1", service=svc)
+    assert out["match_id"] is None and "already in the app as receipt #" in out["warning"]
+
+
+def test_finder_flags_candidates_already_in_app(env):
+    env.save_receipt("receipt_20260820_171043_Receipt-1111-2222-3333.pdf", "/x", {"vendor_name": "A"})
+    svc = FakeGmail([_msg("m1", subject="Your receipt from Anthropic", atts=[("Receipt-1111-2222-3333.pdf", "application/pdf")])])
+    res = gs.find_for_transactions({"transactions": [_txn("ANTHROPIC", 550.0)]}, [0], service=svc)
+    assert res[0]["candidates"][0]["existing_receipt"]["receipt_id"] == 1

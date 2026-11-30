@@ -188,3 +188,43 @@ Lessons specific to this use:
 - Blind A/B on the originals beat "agreement with stored data" as ground
   truth: the stored crops encode the old segmenter's mistakes whenever the
   user accepted them.
+
+## Third use: is this e-mail a receipt? (added 2026-11-30, first run same day)
+
+`GMAIL_FILTER_BACKEND=typesafe` (`services/typesafe_gmail_filter.py`). The
+Gmail search hides e-mails that aren't receipts. The local rule is a
+keyword test — a receipt-named attachment, or a receipt word in the subject
+plus an attachment or an amount — and it is wrong in both directions: a
+Mercado Livre delivery notice ("Sua compra chegou") passes on the word
+"compra", a receipt with an unusual subject fails. One `choice` per e-mail
+(`receipt` / `payment_notice` / `not_receipt`) for the whole result page in
+one request; the answer overrules the local rule only above
+`TYPESAFE_MIN_CONFIDENCE`, and e-mails already in the app are filtered out
+before the call so they are never sent.
+
+Sent per e-mail: sender, subject, a 200-character snippet, attachment file
+names. Unlike the first two uses this is mailbox content, which is the
+reason it stays opt-in.
+
+First run (2026-11-30, `scripts/compare_gmail_filter.py --vendors`, 4 saved
+vendors, 60-day window, floor 0.70): 12 e-mails, one request, 0.50 s, 6.1k
+input / 478 output tokens.
+
+| outcome                      | n | notes                                             |
+| ---------------------------- | - | ------------------------------------------------- |
+| agrees with the local rule   | 9 | 7 Anthropic receipts at 0.97–1.00; 2 notices hidden |
+| overrules the local rule     | 1 | "Sua compra chegou, aproveite!" → `not_receipt` 0.92 (correct: a delivery notice the keyword rule passed on "compra") |
+| below the floor, local kept  | 2 | Google Cloud "Payment received" (`receipt` 0.25, local shows it) and "nota fiscal is ready" (`receipt` 0.48, local hides it) |
+
+Net effect of the flag on this sample: one false receipt removed, nothing
+lost. What the floor bought: the Google Cloud payment e-mail, a real
+receipt, got only 0.25 — without the floor's fallback a low-confidence
+answer could have hidden it. Also note two near-identical "nota fiscal is
+ready" e-mails scored `receipt` 0.48 and `not_receipt` 0.94; the snippet
+moves the verdict, so link-only notices are the unstable class here.
+
+Small sample (12 e-mails, 3 senders). Re-run on wider queries before
+trusting it beyond these vendors:
+
+    .venv/bin/python scripts/compare_gmail_filter.py "anthropic" "mercado livre" --days 90
+    .venv/bin/python scripts/compare_gmail_filter.py --vendors

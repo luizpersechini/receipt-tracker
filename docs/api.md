@@ -619,16 +619,70 @@ unmatched, business_only, attach_only}`.
 ### `GET /api/gmail/search`
 
 Query: `q` (Gmail query, required), `max_results` (1–100, default 25),
-`include_imported` (default false). Read-only. The server appends
-`-category:promotions -category:social` and, unless `include_imported`,
+`days` (look-back window, default 60, `0` = no limit), `include_imported`
+(default false), `show_all` (default false). Read-only. The server appends
+`-category:promotions -category:social`, `newer_than:<days>d` unless `q`
+has its own date operator (`after:`, `before:`, `newer_than:`,
+`older_than:`), and, unless `include_imported`,
 `-label:<GMAIL_PROCESSED_LABEL>`. Returns `{query, messages:[{id,
 thread_id, date, from, subject, snippet, attachments:[{id, filename, mime,
-size}], has_html, imported}]}`. Only PDF/JPEG/PNG/HEIC/WebP attachments are
-listed. 400 when Gmail isn't connected, 502 on a Gmail API error.
+size}], has_html, imported, existing_receipt, receipt_like,
+receipt_reason}], hidden:{in_app, not_receipt}}`. Only
+PDF/JPEG/PNG/HEIC/WebP attachments are listed. 400 when Gmail isn't
+connected, 502 on a Gmail API error.
+
+Two filters run after the Gmail query, and `hidden` counts what each
+removed:
+
+- **Already in the app** (`existing_receipt`, shown only with
+  `include_imported`). Checked against the receipts table, not the Gmail
+  label, so receipts that arrived by upload or folder scan count too.
+  Evidence, strongest first: the row was imported from this message; an
+  attachment's file name is inside a stored file name; a reference number
+  in the subject appears in a stored file name, description or OCR text;
+  same amount to the cent, dated within 3 days, and a word of the stored
+  vendor in the sender or subject. Value: `{receipt_id, vendor, date,
+  amount, currency, match_status, reason}`. Logic in
+  `services/gmail_dedupe.py`.
+- **Not a receipt** (`receipt_like=false`, shown only with `show_all`).
+  Local rule: a receipt-named attachment, or a receipt word in the subject
+  plus an attachment or an amount. With `GMAIL_FILTER_BACKEND=typesafe`
+  Jev judges each e-mail (receipt / payment notice / neither) in one
+  request and overrules the local rule above `TYPESAFE_MIN_CONFIDENCE`;
+  it is sent the sender, subject, a 200-character snippet and attachment
+  names only, and any failure keeps the local verdict.
+
+### Saved Gmail vendors
+
+Senders whose receipts always arrive by e-mail, kept in
+`data/gmail_vendors.json` as named Gmail queries
+(`{id, name, query, sender_email, sender_name, name_locked, imports,
+last_import_at}`). A successful `/api/gmail/import` adds its sender
+automatically (query `from:<address> from:"<display name>"`, so merchants
+sharing a billing platform's address stay apart). After the user renames
+an entry (`name_locked`), receipts imported from that sender take the
+saved name; before that the saved name only fills in when OCR found no
+vendor.
+
+- `GET /api/gmail/vendors` → `{vendors:[…]}`
+- `POST /api/gmail/vendors` `{name, query}` → the new entry
+- `PUT /api/gmail/vendors/{id}` `{name?, query?}` → the entry; 404 unknown
+- `DELETE /api/gmail/vendors/{id}` → `{success}`; 404 unknown
+- `GET /api/gmail/vendors/check` (`days`, `include_imported`, `show_all`
+  as in search) runs every saved query and returns `{vendors, messages,
+  hidden, errors}`; each message carries `vendor`, newest first. Read-only.
+- `POST /api/gmail/vendors/learn` seeds the list from e-mails already
+  labelled as imported (Uber's senders excluded). Reads Gmail, writes only
+  the local list.
 
 ### `POST /api/gmail/import`
 
-Body `{message_id, attachment_ids}`. `attachment_ids` omitted/null → one
+Body `{message_id, attachment_ids, force?=false}`. Duplicate guard: unless
+`force`, an e-mail whose receipt is already in the app (same checks as the
+search, then vendor + total + date after OCR) creates no row — the response
+has `receipts: []` and `duplicate_of` (the existing row), and the message
+is still labelled so it stops appearing. New rows store `gmail_message_id`
+and `gmail_from` in their metadata. `attachment_ids` omitted/null → one
 attachment is imported: the file named like a receipt (`receipt`,
 `recibo`, `comprovante`), else an invoice-ish name, else the first (an
 Anthropic email carries invoice + receipt PDFs for one charge; importing
@@ -638,7 +692,7 @@ attachments are ignored and the HTML body is rendered to a PDF
 `data/receipts/` and run through the OCR pipeline exactly like an upload
 (multi-receipt pages become one row per crop). The message is then labelled
 `GMAIL_PROCESSED_LABEL`. Returns `{success, message_id, files, receipts:[{
-receipt_id, filename, metadata}]}`. 422 when the email has neither an
+receipt_id, filename, metadata}], duplicate_of, duplicates}`. 422 when the email has neither an
 importable attachment nor an HTML body. Logic in `services/gmail_search.py`.
 
 ### `POST /api/gmail/find-receipts`
@@ -647,14 +701,18 @@ Body `{statement_id, indices?, max_per_txn?=3}`. Read-only. For each open
 line (no match, not a credit, not cancelled by an estorno; intersected
 with `indices` when given) runs the charge query and returns
 `{statement_id, results:[{index, query, candidates:[<search message
-fields> + score (0–1), reasons:[str]]}]}`, candidates ranked by score.
+fields> + score (0–1), reasons:[str], existing_receipt]}]}`, candidates
+ranked by score.
 Scoring rules in `docs/reconcile.md`. 404 unknown statement, 400 when
 Gmail isn't connected, 502 on a Gmail API error.
 
 ### `POST /api/gmail/import-and-match`
 
-Body `{statement_id, transaction_index, message_id, attachment_ids?}`.
-Runs the same import as `/import`, then pairs the first receipt row without
+Body `{statement_id, transaction_index, message_id, attachment_ids?,
+force?}`. When the receipt is already in the app nothing is imported: the
+existing row is matched to the line if it is still unmatched
+(`matched_existing: true`), otherwise `match_id` is null and `warning`
+names the row. Otherwise runs the same import as `/import`, then pairs the first receipt row without
 an OCR error (else the first row) with the line as a `manual` match and
 flips it to `matched`. Returns the import result plus `match_id`. When OCR
 failed on every imported row, the rows are kept (re-run OCR from the

@@ -115,6 +115,14 @@ class Settings(BaseSettings):
     # overrides the gap rule above `typesafe_min_confidence`. Same key/model
     # as above; any failure keeps the local result.
     segment_backend: str = "local"
+    # Gmail search receipt filter: "local" (default) keeps an e-mail when it
+    # has a receipt-named attachment, or a receipt word in the subject plus
+    # an attachment or an amount; "typesafe" asks Jev "receipt, payment
+    # notice or neither?" per e-mail (one call per search; sends sender,
+    # subject, a 200-char snippet and attachment names) and overrides the
+    # local rule only above `typesafe_min_confidence`. Any failure keeps the
+    # local verdict.
+    gmail_filter_backend: str = "local"
 
     # Gmail ingestion (Phase B of the Uber integration)
     # Set up: see scripts/gmail_auth.py for the one-time OAuth dance.

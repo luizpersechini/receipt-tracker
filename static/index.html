@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=DM+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/css/app.css?v=41" />
+    <link rel="stylesheet" href="/static/css/app.css?v=43" />
   </head>
   <body>
     <!-- ── NAV ────────────────────────────────────────────────────────────────── -->
@@ -573,19 +573,59 @@
           <!-- Ad-hoc Gmail search: find any vendor's receipt email and import it -->
           <div class="card" id="gmailSearchCard" style="display: none">
             <div class="card-head">Search Gmail</div>
+            <div class="gmail-vendors">
+              <div class="gmail-vendor-chips" id="gmailVendorChips"></div>
+              <div class="gmail-vendor-actions">
+                <button
+                  class="btn btn-outline btn-sm"
+                  id="gmailCheckAllBtn"
+                  title="Search every saved vendor at once and list only receipts not yet in the app"
+                >
+                  Check all vendors
+                </button>
+                <button class="gmail-link" id="gmailVendorsManageBtn" type="button">Manage</button>
+              </div>
+              <div class="gmail-vendor-editor" id="gmailVendorEditor" style="display: none">
+                <div id="gmailVendorRows"></div>
+                <div class="gmail-vendor-row">
+                  <input type="text" class="gv-name" id="gmailVendorNewName" placeholder="New vendor name" autocomplete="off" />
+                  <input type="text" class="gv-query" id="gmailVendorNewQuery" placeholder="Gmail query, e.g. from:billing@x.com" autocomplete="off" />
+                  <button class="btn btn-outline btn-sm gv-act" id="gmailVendorAddBtn">Add</button>
+                </div>
+                <button class="gmail-link" id="gmailVendorsLearnBtn" type="button" title="Adds the senders of e-mails you already imported">
+                  Learn from past imports
+                </button>
+              </div>
+            </div>
             <div class="gmail-search-row">
               <input
                 type="text"
                 id="gmailSearchQ"
-                placeholder="vendor words, e.g. anthropic receipt after:2026/09/04"
+                placeholder="vendor words, e.g. anthropic receipt"
                 autocomplete="off"
               />
               <button class="btn btn-primary btn-sm" id="gmailSearchBtn">Search</button>
             </div>
-            <label class="opt-check">
-              <input type="checkbox" id="gmailSearchIncludeImported" />
-              Include already imported
-            </label>
+            <div class="gmail-search-opts">
+              <label title="How far back to look. A date typed in the query (after:, before:) wins.">
+                Period
+                <select id="gmailSearchDays">
+                  <option value="30">30 days</option>
+                  <option value="60" selected>60 days</option>
+                  <option value="90">90 days</option>
+                  <option value="365">1 year</option>
+                  <option value="0">All time</option>
+                </select>
+              </label>
+              <label class="opt-check" title="Also list e-mails whose receipt is already in the app (any source)">
+                <input type="checkbox" id="gmailSearchIncludeImported" />
+                Show already in app
+              </label>
+              <label class="opt-check" title="Also list e-mails that don't look like receipts">
+                <input type="checkbox" id="gmailSearchShowAll" />
+                Show non-receipts
+              </label>
+            </div>
             <div id="gmailSearchResults" class="gmail-results"></div>
             <div class="gmail-search-actions" id="gmailSearchActions" style="display: none">
               <button class="btn btn-primary btn-sm" id="gmailImportBtn">Import selected</button>
@@ -2026,6 +2066,6 @@
       <img id="lbImg" alt="Receipt" style="display: none" />
     </div>
 
-    <script src="/static/js/app.js?v=77"></script>
+    <script src="/static/js/app.js?v=80"></script>
   </body>
 </html>

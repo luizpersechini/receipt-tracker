@@ -28,9 +28,12 @@ your machine by default.
   summary, signature footer and receipt-image grid; reimbursement-only
   variant; editable Excel front page; cardholder roster with auto-detection.
 - **Inboxes.** Folder scan for batch processing and optional Gmail: automatic
-  ingest of Uber e-receipts, plus an ad-hoc Gmail search that imports any
-  vendor's receipt email (PDF/image attachments, or the rendered body) through
-  the same OCR pipeline. On the reconcile board, "Find receipts in Gmail"
+  ingest of Uber e-receipts, plus a Gmail search that imports any vendor's
+  receipt email (PDF/image attachments, or the rendered body) through the
+  same OCR pipeline. The search looks back 60 days, hides emails whose
+  receipt is already in the app and emails that are not receipts, and
+  remembers the vendors you import from for one-click checks. On the
+  reconcile board, "Find receipts in Gmail"
   searches per open statement line, ranks emails by amount and date evidence,
   and imports + matches the ones you confirm.
 - **Optional AI assists, all opt-in and fail-safe.** Claude API for
@@ -78,7 +81,8 @@ key. The ones that change behaviour:
 | `STRUCTURE_BACKEND`      | `ollama`                         | `anthropic` sends receipt text to the Claude API (needs `ANTHROPIC_API_KEY`) |
 | `CATEGORY_BACKEND`       | `keyword`                        | `typesafe` categorises with Jev above `TYPESAFE_MIN_CONFIDENCE` (0.7)        |
 | `SEGMENT_BACKEND`        | `local`                          | `typesafe` lets Jev decide text-cluster merges on multi-receipt photos       |
-| `TYPESAFE_API_KEY`       | unset                            | Required for either TypeSafe backend; environment variable only              |
+| `GMAIL_FILTER_BACKEND`   | `local`                          | `typesafe` lets Jev decide which Gmail search results are receipts           |
+| `TYPESAFE_API_KEY`       | unset                            | Required for any TypeSafe backend; environment variable only                 |
 | `STATEMENT_PDF_PASSWORD` | unset                            | Opens password-protected statement PDFs                                      |
 | `MAX_UPLOAD_MB`          | `25`                             | Upload size cap                                                              |
 

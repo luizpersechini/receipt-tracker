@@ -2829,7 +2829,7 @@ const Reconcile = (() => {
                   : c.has_html ? "email body → PDF" : "no content";
                 return `<label class="gf-cand ${c.imported ? "done" : ""}">
                   <input type="radio" name="gf-${r.index}" value="${_esc(c.id)}" ${pre} ${c.imported || (!c.attachments.length && !c.has_html) ? "disabled" : ""} />
-                  <span class="gf-subj" title="${_esc(c.subject || "")}">${_esc(c.subject || "(no subject)")}${c.imported ? " · already imported" : ""}</span>
+                  <span class="gf-subj" title="${_esc(c.subject || "")}">${_esc(c.subject || "(no subject)")}${c.imported ? " · already imported" : c.existing_receipt ? ` · in app as #${c.existing_receipt.receipt_id} — will be matched, not re-imported` : ""}</span>
                   <span class="gf-score ${cls}">${Math.round(c.score * 100)}%</span>
                   <span class="gf-meta">${_esc(c.date || "")} · ${_esc(c.from || "")} · ${_esc(att)}</span>
                   <span class="gf-why">${_esc((c.reasons || []).join(" · ") || "no evidence")}</span>
@@ -2876,6 +2876,7 @@ const Reconcile = (() => {
     _syncGmailFindBtn();
     const status = $("gmailFindStatus");
     let ok = 0;
+    let reused = 0;
     const errors = [];
     for (let i = 0; i < picks.length; i++) {
       const { index, cand } = picks[i];
@@ -2889,6 +2890,7 @@ const Reconcile = (() => {
           attachment_ids: cand.attachments.length ? null : [],
         });
         cand.imported = true;
+        if (res.match_id && res.matched_existing) reused++;
         if (res.match_id) ok++;
         else errors.push(`${cand.subject || cand.id}: ${res.warning || "not matched"}`);
       } catch (e) {
@@ -2897,8 +2899,10 @@ const Reconcile = (() => {
     }
     gmailFind.busy = false;
     status.textContent =
-      `Imported and matched ${ok} receipt(s).` +
-      (errors.length ? ` Failed: ${errors.join(" · ")}` : "");
+      `Matched ${ok} receipt(s)` +
+      (reused ? ` (${reused} already in the app, not re-imported)` : "") +
+      "." +
+      (errors.length ? ` Not matched: ${errors.join(" · ")}` : "");
     status.className = errors.length ? "status-msg warn" : "status-msg ok";
     await reload();
     // Drop the lines that got matched; keep the rest for another pick.
@@ -5336,7 +5340,38 @@ document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
 // the picked attachments — or the rendered email body — through OCR.
 const gmailSearch = {
   messages: [],
+  vendors: [],
+  rerun: null, // re-issues the last search / vendor sweep when a filter changes
+  seq: 0, // newest request wins — a slower, older response is dropped
 };
+
+// The three filters every Gmail lookup shares.
+function _gmailParams() {
+  return {
+    days: $("gmailSearchDays").value,
+    include_imported: $("gmailSearchIncludeImported").checked,
+    show_all: $("gmailSearchShowAll").checked,
+  };
+}
+
+// "2 already in the app · 9 not receipts" — what the filters removed.
+function _gmailHiddenNote(hidden) {
+  const h = hidden || {};
+  const bits = [];
+  if (h.in_app) bits.push(`${h.in_app} already in the app`);
+  if (h.not_receipt) bits.push(`${h.not_receipt} not receipt${h.not_receipt === 1 ? "" : "s"}`);
+  return bits.length ? ` · hidden: ${bits.join(", ")}` : "";
+}
+
+// Selectable by default only when it is a new receipt with something to import.
+function _gmailPickable(m) {
+  return !(
+    m.imported ||
+    m.existing_receipt ||
+    m.receipt_like === false ||
+    (!m.attachments.length && !m.has_html)
+  );
+}
 
 function _gmailRenderResults() {
   const host = $("gmailSearchResults");
@@ -5362,9 +5397,22 @@ function _gmailRenderResults() {
             )
             .join("")}</div>`
         : `<div class="gm-atts"><span class="badge badge-gray" title="No PDF/image attached — the email body will be rendered to a PDF">${m.has_html ? "email body" : "no content"}</span></div>`;
-      return `<div class="gmail-msg ${m.imported ? "imported" : ""}" data-id="${escHtml(m.id)}">
-        <input type="checkbox" class="gm-pick" value="${escHtml(m.id)}" ${m.imported || (!m.attachments.length && !m.has_html) ? "" : "checked"} />
-        <div class="gm-top"><span class="gm-date">${escHtml(m.date || "")}</span><span class="gm-subject" title="${escHtml(m.subject || "")}">${escHtml(m.subject || "(no subject)")}</span>${m.imported ? `<span class="badge badge-gray">imported</span>` : ""}</div>
+      const ex = m.existing_receipt;
+      const tags = [
+        m.vendor ? `<span class="badge badge-accent">${escHtml(m.vendor)}</span>` : "",
+        ex
+          ? `<span class="badge badge-gray" title="Receipt #${ex.receipt_id}${ex.vendor ? " · " + escHtml(ex.vendor) : ""}${ex.date ? " · " + escHtml(ex.date) : ""} — ${escHtml(ex.reason)}. Tick to import anyway.">in app · #${ex.receipt_id}</span>`
+          : m.imported
+            ? `<span class="badge badge-gray" title="This e-mail was imported before. Tick to import anyway.">imported</span>`
+            : "",
+        m.receipt_like === false
+          ? `<span class="badge badge-amber" title="${escHtml(m.receipt_reason || "")}">not a receipt</span>`
+          : "",
+      ].join("");
+      return `<div class="gmail-msg ${_gmailPickable(m) ? "" : "muted"}" data-id="${escHtml(m.id)}">
+        <input type="checkbox" class="gm-pick" value="${escHtml(m.id)}" ${_gmailPickable(m) ? "checked" : ""} />
+        <div class="gm-top"><span class="gm-date">${escHtml(m.date || "")}</span><span class="gm-subject" title="${escHtml(m.subject || "")}">${escHtml(m.subject || "(no subject)")}</span></div>
+        ${tags ? `<div class="gm-tags">${tags}</div>` : ""}
         <div class="gm-from">${escHtml(m.from || "")}</div>
         ${atts}
         <div class="gm-snippet">${escHtml(m.snippet || "")}</div>
@@ -5383,24 +5431,158 @@ async function runGmailSearch(query) {
   btn.disabled = true;
   status.textContent = "Searching…";
   status.className = "status-msg load";
+  gmailSearch.rerun = () => runGmailSearch(q);
+  const seq = ++gmailSearch.seq;
   try {
-    const qs = new URLSearchParams({
-      q,
-      max_results: 25,
-      include_imported: $("gmailSearchIncludeImported").checked,
-    });
+    const qs = new URLSearchParams({ q, max_results: 25, ..._gmailParams() });
     const res = await api("GET", `/api/gmail/search?${qs}`);
+    if (seq !== gmailSearch.seq) return;
     gmailSearch.messages = res.messages || [];
     _gmailRenderResults();
-    status.textContent = `${gmailSearch.messages.length} email(s) · ${res.query}`;
+    status.textContent = `${gmailSearch.messages.length} email(s)${_gmailHiddenNote(res.hidden)} · ${res.query}`;
     status.className = "status-msg";
   } catch (e) {
+    if (seq !== gmailSearch.seq) return;
+    status.textContent = e.message;
+    status.className = "status-msg err";
+  } finally {
+    if (seq === gmailSearch.seq) btn.disabled = false;
+  }
+}
+
+// One sweep over every saved vendor: only receipts not yet in the app.
+async function runGmailVendorCheck() {
+  const btn = $("gmailCheckAllBtn");
+  const status = $("gmailSearchStatus");
+  btn.disabled = true;
+  status.textContent = `Checking ${gmailSearch.vendors.length} vendor(s)…`;
+  status.className = "status-msg load";
+  gmailSearch.rerun = runGmailVendorCheck;
+  const seq = ++gmailSearch.seq;
+  try {
+    const res = await api("GET", `/api/gmail/vendors/check?${new URLSearchParams(_gmailParams())}`);
+    if (seq !== gmailSearch.seq) return;
+    gmailSearch.messages = res.messages || [];
+    _gmailRenderResults();
+    const errs = (res.errors || []).length ? ` · failed: ${res.errors.join(" · ")}` : "";
+    status.textContent = `${gmailSearch.messages.length} new receipt e-mail(s) across ${res.vendors} vendor(s)${_gmailHiddenNote(res.hidden)}${errs}`;
+    status.className = errs ? "status-msg warn" : "status-msg";
+  } catch (e) {
+    if (seq !== gmailSearch.seq) return;
     status.textContent = e.message;
     status.className = "status-msg err";
   } finally {
     btn.disabled = false;
+    if (seq === gmailSearch.seq) $("gmailSearchBtn").disabled = false;
   }
 }
+
+// ── Saved vendors: chips to search by, and a small editor ──
+function _gmailRenderVendors() {
+  const vs = gmailSearch.vendors;
+  $("gmailVendorChips").innerHTML = vs.length
+    ? vs
+        .map(
+          (v) =>
+            `<button type="button" class="gm-chip" data-id="${v.id}" title="${escHtml(v.query)}${v.imports ? ` · ${v.imports} imported` : ""}">${escHtml(v.name)}</button>`,
+        )
+        .join("")
+    : `<span class="gm-chip-empty">No saved vendors yet — they are added as you import, or under Manage vendors.</span>`;
+  $("gmailCheckAllBtn").style.display = vs.length ? "" : "none";
+  $("gmailVendorRows").innerHTML = vs
+    .map(
+      (v) => `<div class="gmail-vendor-row" data-id="${v.id}">
+        <input type="text" class="gv-name" data-f="name" value="${escHtml(v.name)}" title="Name. Once you rename it, receipts imported from this sender take this name." />
+        <input type="text" class="gv-query" data-f="query" value="${escHtml(v.query)}" title="Gmail query: ${escHtml(v.query)}" />
+        <button type="button" class="gm-vendor-del gv-act" title="Remove ${escHtml(v.name)}">×</button>
+      </div>`,
+    )
+    .join("");
+}
+
+async function loadGmailVendors() {
+  try {
+    gmailSearch.vendors = (await api("GET", "/api/gmail/vendors")).vendors || [];
+  } catch {
+    gmailSearch.vendors = [];
+  }
+  _gmailRenderVendors();
+}
+
+$("gmailVendorChips").addEventListener("click", (e) => {
+  const chip = e.target.closest(".gm-chip");
+  if (!chip) return;
+  const v = gmailSearch.vendors.find((x) => x.id === +chip.dataset.id);
+  if (v) runGmailSearch(v.query);
+});
+$("gmailCheckAllBtn").addEventListener("click", runGmailVendorCheck);
+$("gmailVendorsManageBtn").addEventListener("click", () => {
+  const ed = $("gmailVendorEditor");
+  ed.style.display = ed.style.display === "none" ? "" : "none";
+});
+$("gmailVendorRows").addEventListener("change", async (e) => {
+  const row = e.target.closest(".gmail-vendor-row");
+  const f = e.target.dataset.f;
+  if (!row || !f) return;
+  const status = $("gmailSearchStatus");
+  try {
+    await api("PUT", `/api/gmail/vendors/${row.dataset.id}`, { [f]: e.target.value.trim() });
+    status.textContent = "Vendor saved.";
+    status.className = "status-msg ok";
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = "status-msg err";
+  }
+  loadGmailVendors();
+});
+$("gmailVendorRows").addEventListener("click", async (e) => {
+  const del = e.target.closest(".gm-vendor-del");
+  if (!del) return;
+  const row = del.closest(".gmail-vendor-row");
+  try {
+    await api("DELETE", `/api/gmail/vendors/${row.dataset.id}`);
+  } catch (err) {
+    $("gmailSearchStatus").textContent = err.message;
+    $("gmailSearchStatus").className = "status-msg err";
+  }
+  loadGmailVendors();
+});
+$("gmailVendorAddBtn").addEventListener("click", async () => {
+  const name = $("gmailVendorNewName").value.trim();
+  const query = $("gmailVendorNewQuery").value.trim();
+  const status = $("gmailSearchStatus");
+  if (!name || query.length < 2) {
+    status.textContent = "A saved vendor needs a name and a Gmail query.";
+    status.className = "status-msg err";
+    return;
+  }
+  try {
+    await api("POST", "/api/gmail/vendors", { name, query });
+    $("gmailVendorNewName").value = "";
+    $("gmailVendorNewQuery").value = "";
+    status.textContent = `Saved ${name}.`;
+    status.className = "status-msg ok";
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = "status-msg err";
+  }
+  loadGmailVendors();
+});
+$("gmailVendorsLearnBtn").addEventListener("click", async () => {
+  const status = $("gmailSearchStatus");
+  status.textContent = "Reading past imports…";
+  status.className = "status-msg load";
+  try {
+    const res = await api("POST", "/api/gmail/vendors/learn");
+    gmailSearch.vendors = res.vendors || [];
+    _gmailRenderVendors();
+    status.textContent = `${gmailSearch.vendors.length} saved vendor(s) after reading ${res.scanned} imported e-mail(s).`;
+    status.className = "status-msg ok";
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = "status-msg err";
+  }
+});
 
 async function importGmailSelection() {
   const picked = [...document.querySelectorAll(".gm-pick:checked")].map(
@@ -5413,6 +5595,7 @@ async function importGmailSelection() {
   let done = 0;
   let rows = 0;
   const errors = [];
+  const dupes = [];
   for (const id of picked) {
     const m = gmailSearch.messages.find((x) => x.id === id);
     const ticked = [
@@ -5427,7 +5610,15 @@ async function importGmailSelection() {
       const res = await api("POST", "/api/gmail/import", {
         message_id: id,
         attachment_ids,
+        // Ticking an e-mail already flagged as in the app means "import anyway".
+        force: !!(m && (m.existing_receipt || m.imported)),
       });
+      if (res.duplicate_of && !(res.receipts || []).length) {
+        // Caught by the server-side guard: flag it and leave it unticked.
+        dupes.push(`#${res.duplicate_of.receipt_id}`);
+        if (m) m.existing_receipt = res.duplicate_of;
+        continue;
+      }
       rows += (res.receipts || []).length;
       if (m) m.imported = true;
       done++;
@@ -5439,11 +5630,15 @@ async function importGmailSelection() {
   _gmailRenderResults();
   status.textContent =
     `Imported ${done} email(s) → ${rows} receipt row(s).` +
+    (dupes.length
+      ? ` Skipped ${dupes.length} already in the app (${dupes.join(", ")}) — tick to import anyway.`
+      : "") +
     (errors.length ? ` Failed: ${errors.join(" · ")}` : "");
-  status.className = errors.length ? "status-msg warn" : "status-msg ok";
+  status.className = errors.length || dupes.length ? "status-msg warn" : "status-msg ok";
   if (rows) {
     loadReceipts();
     loadStats();
+    loadGmailVendors(); // a first import from a sender adds it to the chips
   }
 }
 
@@ -5451,9 +5646,11 @@ $("gmailSearchBtn").addEventListener("click", () => runGmailSearch());
 $("gmailSearchQ").addEventListener("keydown", (e) => {
   if (e.key === "Enter") runGmailSearch();
 });
-$("gmailSearchIncludeImported").addEventListener("change", () => {
-  if (gmailSearch.messages.length) runGmailSearch();
-});
+["gmailSearchIncludeImported", "gmailSearchShowAll", "gmailSearchDays"].forEach((id) =>
+  $(id).addEventListener("change", () => {
+    if (gmailSearch.rerun) gmailSearch.rerun();
+  }),
+);
 $("gmailImportBtn").addEventListener("click", importGmailSelection);
 
 // Entry point from the reconcile board: jump to Receipts (where the side
@@ -5930,6 +6127,7 @@ async function loadGmailStatus() {
   // The ad-hoc search card needs a working token too.
   window.gmailSearchAvailable = !!st.configured;
   $("gmailSearchCard").style.display = st.configured ? "" : "none";
+  if (st.configured) loadGmailVendors();
   $("reconGmailBtn").style.display = st.configured ? "" : "none";
   // The board may have rendered before this status arrived — repaint so the
   // per-line "Find receipt" buttons appear.
