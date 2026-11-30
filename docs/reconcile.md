@@ -35,6 +35,11 @@ easier on long statements).
 Each pane has its own filter strip. Both strips share the same
 controls — they apply to their own column only.
 
+- **Statement period** — each statement is labelled `start → end` in the
+  dropdown, and picking one presets the receipt pane's date range to that
+  window (5 days of lead). The start is the earliest *new* charge: later
+  instalments ("…02/03") and credits keep their original purchase date, so
+  they are ignored when finding where the billing cycle begins.
 - **Search box** — substring match across description / city / vendor
 - **Date range** — From / To, applied to the transaction or receipt date
 - **Currency dropdown** — options are derived from data actually

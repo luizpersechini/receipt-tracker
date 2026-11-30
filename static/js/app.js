@@ -81,6 +81,28 @@ function toast(message, kind = "err") {
   }, 4200);
 }
 
+// Statement period from its rows. Carry-in rows keep their ORIGINAL purchase
+// date — a later instalment ("…02/03") or a refund/adjustment of an older
+// charge — so they say nothing about where the billing cycle starts. The
+// start is the earliest NEW charge; the end is the latest row of any kind.
+// Falls back to every row when a statement holds nothing but carry-ins.
+function statementPeriod(txns) {
+  const dated = (txns || []).filter((t) => t && t.date);
+  if (!dated.length) return { from: "", to: "" };
+  const carryIn = (t) => {
+    if (parseFloat(t.amount) < 0 || (t.raw_data && t.raw_data.credit))
+      return true;
+    const m = String(t.description || "").match(/(\d{2})\/(\d{2})\s*$/);
+    return !!m && +m[1] >= 2 && +m[1] <= +m[2] && +m[2] <= 48;
+  };
+  const fresh = dated.filter((t) => !carryIn(t));
+  const start = fresh.length ? fresh : dated;
+  return {
+    from: start.reduce((a, t) => (t.date < a ? t.date : a), start[0].date),
+    to: dated.reduce((a, t) => (t.date > a ? t.date : a), dated[0].date),
+  };
+}
+
 const fmt = {
   currency: (v, cur) => {
     if (v == null) return "—";
@@ -963,18 +985,14 @@ async function loadStatements() {
       // already roll up into a BRL amount. So a plain sum of `amount`
       // gives the user the bill total they'd recognise.
       let total = 0;
-      const dates = [];
       txns.forEach((t) => {
         const amt = parseFloat(t.amount);
         if (!isNaN(amt)) total += amt;
-        if (t.date) dates.push(t.date);
       });
-      const period =
-        dates.length === 0
-          ? "—"
-          : `${fmt.date(dates.reduce((a, b) => (a < b ? a : b)))} → ${fmt.date(
-              dates.reduce((a, b) => (a > b ? a : b)),
-            )}`;
+      const span = statementPeriod(txns);
+      const period = span.from
+        ? `${fmt.date(span.from)} → ${fmt.date(span.to)}`
+        : "—";
       const totalLabel = txns.length ? fmt.currency(total, "BRL") : "—";
       // Credits/estornos don't expect a receipt — exclude them from the
       // matched/open arithmetic (the bill total above still nets them).
@@ -1579,15 +1597,9 @@ const Reconcile = (() => {
           }
           const n =
             s.transaction_count != null ? s.transaction_count : txarr.length;
-          // Statement period (min→max transaction date) — used as the
-          // dropdown label and to prefilter the receipts pane.
-          let from = "";
-          let to = "";
-          txarr.forEach((t) => {
-            if (!t.date) return;
-            if (!from || t.date < from) from = t.date;
-            if (!to || t.date > to) to = t.date;
-          });
+          // Statement period — used as the dropdown label and to prefilter
+          // the receipts pane. Ignores carry-in rows (see statementPeriod).
+          const { from, to } = statementPeriod(txarr);
           return {
             id: s.id,
             filename: s.filename,
