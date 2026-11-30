@@ -1243,6 +1243,9 @@ def _normalize_one_receipt(data: dict) -> dict:
         _date_clean, language=data.get("language"), country=data.get("country")
     )
     data["date"] = _date_norm or (_date_clean if _looks_like_date(_date_clean) else None)
+    # "16 10 26" (D M YY) comes back from the model as 2016-10-26 often enough
+    # to matter; the OCR text settles which reading is right.
+    data["date"] = _repair_swapped_year(data["date"], data.get("ocr_text"))
 
     for field in ("total_amount", "tax_amount", "tip_amount", "service_charge"):
         data[field] = _parse_amount(data.get(field), comma_dec)
@@ -1719,6 +1722,48 @@ def _normalize_date(
     if not (2000 <= dt.year <= today.year + 1):
         return None
     return dt.strftime("%Y-%m-%d")
+
+
+def _repair_swapped_year(date_iso, text, *, today=None) -> Optional[str]:
+    """Undo a YY-MM-DD misreading of a short day-first date.
+
+    A receipt dated "16 10 26" (16 Oct 2026) gets expanded by the structuring
+    model to ISO ``2016-10-26`` — a valid date, so nothing downstream objects.
+    Swap day and year back only when every signal agrees:
+
+      - the date is more than a year old (year < this year - 1);
+      - reading the same digits day-first gives a real date that is recent
+        (within ~13 months back, not in the future);
+      - the OCR text prints exactly those two-digit groups in D M YY order;
+      - the OCR text never prints the old year in full ("2016").
+
+    Anything else is returned unchanged.
+    """
+    if not date_iso or not text:
+        return date_iso
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", str(date_iso))
+    if not m:
+        return date_iso
+    y, mo, d = map(int, m.groups())
+    from datetime import date as _date, timedelta as _td
+
+    today = today or _date.today()
+    if y >= today.year - 1 or not (2001 <= y <= 2031):
+        return date_iso
+    day = y % 100
+    try:
+        cand = _date(2000 + d, mo, day)
+    except ValueError:
+        return date_iso
+    if not (today - _td(days=400) <= cand <= today + _td(days=1)):
+        return date_iso
+    text = str(text)
+    if str(y) in text:
+        return date_iso
+    printed = re.compile(rf"(?<!\d)0?{day}\D{{1,3}}0?{mo}\D{{1,3}}{d:02d}(?!\d)")
+    if not printed.search(text):
+        return date_iso
+    return cand.isoformat()
 
 
 def _strip_time_from_date(date_str) -> Optional[str]:

@@ -136,6 +136,11 @@ Edit metadata. Body keys go into the JSON blob: `vendor_name`,
 Custo+Uneg" — free text; comma-separate to list several for a split
 bill), etc.
 
+`date` must be a real `YYYY-MM-DD` with a year between 2000 and next
+year, otherwise the call returns `422` and nothing is saved (`null` still
+clears the field). This stops mistyped browser date fields — year `0026`,
+`201620` — from being stored.
+
 ### `PATCH /api/receipts/{id}/expense-type`
 
 Toggle between `corp_card` and `reimbursement`. Body: `{expense_type}`.

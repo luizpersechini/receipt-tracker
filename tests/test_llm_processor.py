@@ -1052,3 +1052,57 @@ def test_normalize_keeps_unparsed_but_date_shaped_string():
         {"vendor_name": "X", "date": "31/31/2026", "currency": "BRL", "category": "meals"}
     )
     assert data["date"] == "31/31/2026"
+
+
+# ─── Swapped-year repair ("16 10 26" read as 2016-10-26) ─────────────────────
+
+
+def _repair(date_iso, text):
+    from datetime import date
+
+    return llm._repair_swapped_year(date_iso, text, today=date(2026, 11, 30))
+
+
+def test_swapped_year_repaired_when_text_prints_day_first():
+    assert _repair("2016-10-26", "RECIBO DE TÁXI\nBH\n16 10 26\nRaylander") == "2026-10-16"
+    assert _repair("2016-10-26", "LOCAL E DATA BH 16.10.26") == "2026-10-16"
+    assert _repair("2005-03-26", "data: 5/3/26 total 10,00") == "2026-03-05"
+
+
+def test_swapped_year_left_alone_without_text_evidence():
+    # no OCR text, different digits, or the old year printed in full
+    assert _repair("2016-10-26", None) == "2016-10-26"
+    assert _repair("2016-10-26", "emitido em 26/10/2016") == "2016-10-26"
+    assert _repair("2016-10-26", "ref 2016 — 16 10 26") == "2016-10-26"
+    assert _repair("2016-10-26", "RECIBO sem data") == "2016-10-26"
+
+
+def test_swapped_year_ignores_recent_future_and_non_iso():
+    assert _repair("2026-10-16", "16 10 26") == "2026-10-16"  # already recent
+    assert _repair("2025-12-26", "25 12 26") == "2025-12-26"  # last year is plausible
+    assert _repair("2016-12-27", "16 12 27") == "2016-12-27"  # swap would be in the future
+    assert _repair("2016-10-23", "16 10 23") == "2016-10-23"  # swap would be 3 years old
+    assert _repair("16/10/26", "16 10 26") == "16/10/26"
+    assert _repair(None, "16 10 26") is None
+
+
+def test_normalize_one_receipt_applies_swapped_year_repair(monkeypatch):
+    from datetime import date
+
+    real = llm._repair_swapped_year
+    monkeypatch.setattr(
+        llm, "_repair_swapped_year", lambda d, t: real(d, t, today=date(2026, 11, 30))
+    )
+    out = llm._normalize_one_receipt(
+        {
+            "date": "2016-10-26",
+            "vendor_name": "Raylander",
+            "total_amount": "200,00",
+            "currency": "BRL",
+            "country": "BR",
+            "language": "pt",
+            "category": "transportation",
+            "ocr_text": "RECIBO DE TÁXI\nR$ 200,00\nBH\n16 10 26\nRaylander Gil Batista",
+        }
+    )
+    assert out["date"] == "2026-10-16"

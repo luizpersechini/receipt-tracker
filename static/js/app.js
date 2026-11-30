@@ -5215,6 +5215,23 @@ $("editSaveBtn").addEventListener("click", async () => {
   const trim = (v) => (typeof v === "string" ? v.trim() : v);
   const orNull = (v) => (v === "" || v == null ? null : v);
 
+  // A half-typed date reads as "" and would silently CLEAR the stored date;
+  // a mistyped year (0026, 201620) would be saved as-is. Stop both here.
+  const dateEl = $("editDate");
+  const dateYear = +(dateEl.value || "").split("-")[0];
+  const maxYear = new Date().getFullYear() + 1;
+  if (
+    dateEl.validity.badInput ||
+    (dateEl.value && !(dateYear >= 2000 && dateYear <= maxYear))
+  ) {
+    status.textContent = dateEl.validity.badInput
+      ? "Date is incomplete — fill day, month and year."
+      : `Date year ${dateYear} is out of range (2000–${maxYear}).`;
+    status.className = "status-msg err";
+    dateEl.focus();
+    return;
+  }
+
   const amount = parseFloat($("editAmount").value);
   const body = {
     vendor_name: orNull(trim($("editVendor").value)),

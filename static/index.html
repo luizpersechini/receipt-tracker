@@ -407,8 +407,8 @@
                 Business rides only
               </label>
               <div class="opt-dates">
-                <label>From<input type="date" id="uberAfter" /></label>
-                <label>To<input type="date" id="uberBefore" /></label>
+                <label>From<input type="date" max="9999-12-31" id="uberAfter" /></label>
+                <label>To<input type="date" max="9999-12-31" id="uberBefore" /></label>
               </div>
               <button
                 class="btn btn-outline btn-sm"
@@ -512,8 +512,8 @@
                   Add new rows for unmatched
                 </label>
                 <div class="opt-dates">
-                  <label>From<input type="date" id="gmailAfter" /></label>
-                  <label>To<input type="date" id="gmailBefore" /></label>
+                  <label>From<input type="date" max="9999-12-31" id="gmailAfter" /></label>
+                  <label>To<input type="date" max="9999-12-31" id="gmailBefore" /></label>
                 </div>
                 <button
                   class="btn btn-outline btn-sm"
@@ -677,11 +677,11 @@
                 </div>
                 <label class="fbar-field">
                   <span>From</span>
-                  <input type="date" id="rfFromDate" />
+                  <input type="date" max="9999-12-31" id="rfFromDate" />
                 </label>
                 <label class="fbar-field">
                   <span>To</span>
-                  <input type="date" id="rfToDate" />
+                  <input type="date" max="9999-12-31" id="rfToDate" />
                 </label>
                 <label class="fbar-field fbar-amt">
                   <span>Min</span>
@@ -903,11 +903,11 @@
                       </div>
                       <div class="fbar-row" style="margin-top: 6px">
                         <span class="fbar-field"
-                          >Date <input type="date" id="reconTxnFrom"
+                          >Date <input type="date" max="9999-12-31" id="reconTxnFrom"
                         /></span>
                         <span class="fbar-field-sep">→</span>
                         <span class="fbar-field"
-                          ><input type="date" id="reconTxnTo"
+                          ><input type="date" max="9999-12-31" id="reconTxnTo"
                         /></span>
                         <span class="fbar-field"
                           ><select id="reconTxnCurrency">
@@ -964,11 +964,11 @@
                       </div>
                       <div class="fbar-row" style="margin-top: 6px">
                         <span class="fbar-field"
-                          >Date <input type="date" id="reconRcptFrom"
+                          >Date <input type="date" max="9999-12-31" id="reconRcptFrom"
                         /></span>
                         <span class="fbar-field-sep">→</span>
                         <span class="fbar-field"
-                          ><input type="date" id="reconRcptTo"
+                          ><input type="date" max="9999-12-31" id="reconRcptTo"
                         /></span>
                         <span class="fbar-field"
                           ><select id="reconRcptCurrency">
@@ -1011,11 +1011,11 @@
               </div>
               <div class="report-field">
                 <label>From</label>
-                <input type="date" id="reportFrom" />
+                <input type="date" max="9999-12-31" id="reportFrom" />
               </div>
               <div class="report-field">
                 <label>To</label>
-                <input type="date" id="reportTo" />
+                <input type="date" max="9999-12-31" id="reportTo" />
               </div>
               <div class="report-field">
                 <label>Currency</label>
@@ -1392,7 +1392,7 @@
         <label class="report-picker-lbl" for="reportVencimento"
           >Vencimento (due date)</label
         >
-        <input type="date" class="report-picker" id="reportVencimento" />
+        <input type="date" max="9999-12-31" class="report-picker" id="reportVencimento" />
         <div class="report-picker-hint">
           Prints in the form header. Optional.
         </div>
@@ -1474,8 +1474,8 @@
           <label
             >Receipts<span id="reimbCount" class="reimb-count">—</span></label
           >
-          <label>From<input type="date" id="reimbFrom" /></label>
-          <label>To<input type="date" id="reimbTo" /></label>
+          <label>From<input type="date" max="9999-12-31" id="reimbFrom" /></label>
+          <label>To<input type="date" max="9999-12-31" id="reimbTo" /></label>
         </div>
 
         <div class="report-foot" style="margin-top: 16px">
@@ -1822,7 +1822,7 @@
 
           <label
             >Date
-            <input type="date" id="editDate" />
+            <input type="date" max="9999-12-31" id="editDate" />
           </label>
           <label
             >Category
@@ -2026,6 +2026,6 @@
       <img id="lbImg" alt="Receipt" style="display: none" />
     </div>
 
-    <script src="/static/js/app.js?v=75"></script>
+    <script src="/static/js/app.js?v=76"></script>
   </body>
 </html>

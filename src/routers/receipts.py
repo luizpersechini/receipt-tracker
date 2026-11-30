@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -841,10 +842,34 @@ async def set_expense_type(receipt_id: int, body: ExpenseTypeUpdate):
     return JSONResponse({"success": True, "expense_type": body.expense_type})
 
 
+def _checked_edit_date(value: str) -> str:
+    """A hand-edited receipt date must be a real YYYY-MM-DD in a sane range.
+
+    Browser date fields happily emit years like 0026 or 201620 when digits
+    are mistyped; storing those silently is how a row ends up undatable.
+    """
+    value = value.strip()
+    max_year = datetime.now().year + 1
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError
+        parsed = datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"Invalid date '{value}' — use YYYY-MM-DD.")
+    if not (2000 <= parsed.year <= max_year):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Date year {parsed.year} is out of range (2000–{max_year}).",
+        )
+    return value
+
+
 @router.patch("/receipts/{receipt_id}")
 async def edit_receipt(receipt_id: int, body: ReceiptEdit):
     """Partial edit of any receipt field. Use null to clear a metadata field."""
     patch = body.model_dump(exclude_unset=True)
+    if isinstance(patch.get("date"), str) and patch["date"].strip():
+        patch["date"] = _checked_edit_date(patch["date"])
     column_patch: dict = {}
     metadata_patch: dict = {}
     for key, value in patch.items():
