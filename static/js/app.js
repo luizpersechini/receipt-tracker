@@ -2952,6 +2952,60 @@ let _editingUserId = null;
 let _usersCache = [];
 
 // ─── Accounting accounts (company-wide GL accounts, global config) ──────────
+// Working copy of the chart + kind map while the accounts modal is open.
+const _acct = { chart: [], map: {}, kinds: {} };
+
+// "4170105 · Conducao Taxis" — how an account reads in every dropdown.
+function _acctLabel(a) {
+  return a.nome ? `${a.codigo} · ${a.nome}` : a.codigo;
+}
+
+// Pull what the user typed in the chart rows back into the working copy.
+function _acctReadChart() {
+  _acct.chart = [...document.querySelectorAll("#acctChartRows .acct-row")]
+    .map((row) => ({
+      codigo: row.querySelector(".acct-code").value.trim(),
+      nome: row.querySelector(".acct-name").value.trim(),
+    }))
+    .filter((a) => a.codigo);
+}
+
+function _acctReadMap() {
+  const map = {};
+  document.querySelectorAll("#acctMapRows select").forEach((sel) => {
+    if (sel.value) map[sel.dataset.kind] = sel.value;
+  });
+  _acct.map = map;
+}
+
+function _acctRender() {
+  $("acctChartRows").innerHTML = _acct.chart.length
+    ? _acct.chart
+        .map(
+          (a) => `<div class="acct-row">
+            <input type="text" class="acct-code" value="${escHtml(a.codigo)}" />
+            <input type="text" class="acct-name" value="${escHtml(a.nome || "")}" />
+            <button type="button" class="acct-del" title="Remove ${escHtml(a.codigo)}">×</button>
+          </div>`,
+        )
+        .join("")
+    : `<div class="acct-empty">No accounts yet — add the first one below.</div>`;
+  const known = new Set(_acct.chart.map((a) => a.codigo));
+  $("acctMapRows").innerHTML = Object.entries(_acct.kinds)
+    .map(([kind, label]) => {
+      const cur = _acct.map[kind] || "";
+      // A mapped code that is no longer in the chart stays selectable, so
+      // saving doesn't silently drop it.
+      const extra = cur && !known.has(cur) ? `<option value="${escHtml(cur)}" selected>${escHtml(cur)} · (not in the chart)</option>` : "";
+      return `<span>${escHtml(label)}</span>
+        <select data-kind="${escHtml(kind)}">
+          <option value="">Conta padrão</option>${extra}
+          ${_acct.chart.map((a) => `<option value="${escHtml(a.codigo)}"${a.codigo === cur ? " selected" : ""}>${escHtml(_acctLabel(a))}</option>`).join("")}
+        </select>`;
+    })
+    .join("");
+}
+
 async function openAccountsModal() {
   $("accountsModal").classList.add("open");
   $("accountsStatus").textContent = "";
@@ -2960,6 +3014,10 @@ async function openAccountsModal() {
     document.querySelectorAll("#accountsForm [data-k]").forEach((el) => {
       el.value = profile[el.dataset.k] ?? "";
     });
+    _acct.chart = profile.contas || [];
+    _acct.map = profile.conta_por_tipo || {};
+    _acct.kinds = profile.account_kinds || {};
+    _acctRender();
   } catch (e) {
     $("accountsStatus").className = "status-msg err";
     $("accountsStatus").textContent = "Couldn't load: " + e.message;
@@ -2980,6 +3038,10 @@ async function _saveAccounts() {
     document.querySelectorAll("#accountsForm [data-k]").forEach((el) => {
       patch[el.dataset.k] = el.value;
     });
+    _acctReadChart();
+    _acctReadMap();
+    patch.contas = _acct.chart;
+    patch.conta_por_tipo = _acct.map;
     await api("PUT", "/api/report-profile", patch);
     $("accountsStatus").className = "status-msg ok";
     $("accountsStatus").textContent = "Saved.";
@@ -2998,6 +3060,39 @@ async function _saveAccounts() {
   if (open) open.addEventListener("click", openAccountsModal);
   const save = $("accountsSaveBtn");
   if (save) save.addEventListener("click", _saveAccounts);
+  $("acctAddBtn").addEventListener("click", () => {
+    const codigo = $("acctNewCode").value.trim();
+    const nome = $("acctNewName").value.trim();
+    _acctReadChart();
+    _acctReadMap();
+    if (!codigo || _acct.chart.some((a) => a.codigo === codigo)) {
+      $("accountsStatus").className = "status-msg err";
+      $("accountsStatus").textContent = codigo
+        ? `Account ${codigo} is already in the chart.`
+        : "Type the account code first.";
+      return;
+    }
+    _acct.chart.push({ codigo, nome });
+    $("acctNewCode").value = "";
+    $("acctNewName").value = "";
+    $("accountsStatus").textContent = "";
+    _acctRender();
+    $("acctNewCode").focus();
+  });
+  $("acctChartRows").addEventListener("click", (e) => {
+    const del = e.target.closest(".acct-del");
+    if (!del) return;
+    del.closest(".acct-row").remove();
+    _acctReadChart();
+    _acctReadMap();
+    _acctRender();
+  });
+  // Renaming or recoding an account refreshes the dropdowns below it.
+  $("acctChartRows").addEventListener("change", () => {
+    _acctReadChart();
+    _acctReadMap();
+    _acctRender();
+  });
   // No backdrop-click-to-close: an accidental outside click shouldn't
   // discard a half-filled form. Dismiss via Cancel/Save.
 })();
@@ -3323,6 +3418,19 @@ function _renderReportEdit(view) {
           )}</option>`,
       )
       .join("");
+  const accounts = view.accounts || [];
+  const known = new Set(accounts.map((a) => a.codigo));
+  // Empty value = automatic (the account of the row's kind); any other value
+  // is a per-line override. Without a chart the cell stays plain text.
+  const contaCell = (r) => {
+    if (!accounts.length) return _esc(r.conta);
+    const ov = r.conta_override || "";
+    const stray = ov && !known.has(ov) ? `<option value="${_esc(ov)}" selected>${_esc(ov)}</option>` : "";
+    return `<select class="re-conta-sel${ov ? " overridden" : ""}" title="${ov ? "Set by hand for this line" : "Automatic, from the kind of expense"}">
+        <option value="">${_esc(r.conta_auto || "—")} · auto</option>${stray}
+        ${accounts.map((a) => `<option value="${_esc(a.codigo)}"${a.codigo === ov ? " selected" : ""}>${_esc(a.nome ? `${a.codigo} · ${a.nome}` : a.codigo)}</option>`).join("")}
+      </select>`;
+  };
   $("reportEditBody").innerHTML = view.rows
     .map(
       (r) => `
@@ -3333,7 +3441,7 @@ function _renderReportEdit(view) {
         <td><input class="re-cc" value="${_esc(r.cost_center)}" placeholder="${_esc(
           r.cost_center_effective || "padrão",
         )}" title="${r.matched ? "Saved on the matched receipt" : "Per-line override"}" /></td>
-        <td class="re-conta">${_esc(r.conta)}</td>
+        <td class="re-conta">${contaCell(r)}</td>
         <td><input class="re-detalhe" value="${_esc(r.detalhe)}" /></td>
         <td><select class="re-col">${colOpts(r.col)}</select></td>
         <td class="num re-amt">${_brl(r.amount)}</td>
@@ -3375,6 +3483,13 @@ function _wireReportEditCells() {
         _reportEditSave(sel, "column", sel.value),
       ),
     );
+  document
+    .querySelectorAll("#reportEditBody .re-conta-sel")
+    .forEach((sel) =>
+      sel.addEventListener("change", () =>
+        _reportEditSave(sel, "conta", sel.value),
+      ),
+    );
 }
 
 async function _reportEditSave(el, kind, value) {
@@ -3392,6 +3507,11 @@ async function _reportEditSave(el, kind, value) {
       await api("PUT", `/api/statements/${sid}/transactions/${idx}/detalhe`, {
         detalhe: value,
       });
+    } else if (kind === "conta") {
+      await api("PUT", `/api/statements/${sid}/transactions/${idx}/conta`, {
+        conta: value,
+      });
+      el.classList.toggle("overridden", !!value);
     } else if (kind === "cost_center") {
       if (matched && receiptIds.length) {
         // Matched line → the receipt(s) drive the CC. Set all of them.

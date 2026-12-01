@@ -104,6 +104,11 @@ $(date -v-7d +%Y-%m-%d)`.
   the receipts table, not the Gmail label) and non-receipts; import has the
   same duplicate guard (`force` overrides). Saved vendors live in
   `data/gmail_vendors.json` (`services/gmail_vendors.py`), learned on import.
+- Conta Contábil: company-wide chart (`contas`) + kind → account map
+  (`conta_por_tipo`) + default (`conta_contabil`) in `report_profile.json`;
+  a report row resolves override (`data/statement_contas.json`, per statement
+  line) → its kind's account → default (`report_profile.account_for`). The
+  chart itself is user data, never seeded in code.
 - The dev server on :8000 may be a hand-started uvicorn without `--reload`
   (check `ps`); code and `.env` changes need a restart to take effect there.
 - QA: `qa/run_qa.py --ocr mock` is the fast gate; `--corpus N --corpus-seed S`

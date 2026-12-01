@@ -122,11 +122,13 @@ async def remove_statement(statement_id: int):
         await asyncio.to_thread(db.delete_statement, statement_id)
         from ..services import (
             statement_categories,
+            statement_contas,
             statement_costcenters,
             statement_labels,
             statement_notes,
         )
 
+        await asyncio.to_thread(statement_contas.clear_statement, statement_id)
         await asyncio.to_thread(statement_notes.clear_statement, statement_id)
         await asyncio.to_thread(statement_categories.clear_statement, statement_id)
         await asyncio.to_thread(statement_labels.clear_statement, statement_id)
@@ -188,6 +190,7 @@ async def reparse_statement(statement_id: int):
         if not identity:
             from ..services import (
                 statement_categories,
+                statement_contas,
                 statement_costcenters,
                 statement_labels,
                 statement_notes,
@@ -201,6 +204,7 @@ async def reparse_statement(statement_id: int):
                 statement_labels,
                 statement_categories,
                 statement_costcenters,
+                statement_contas,
             ):
                 await asyncio.to_thread(store.remap_statement, statement_id, mapping)
     except Exception as e:

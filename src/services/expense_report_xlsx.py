@@ -156,7 +156,7 @@ def build_statement_xlsx(
         outros_key = cols[-1]["key"]
         put(r, 1, "", border=True)
         put(r, 2, "", border=True)
-        put(r, 3, "", border=True)
+        put(r, 3, view.get("iof_conta") or "", align=_CENTER, border=True)
         put(r, 4, "IOF", align=_LEFT, border=True)
         for c in cols:
             col = cat_col[c["key"]]

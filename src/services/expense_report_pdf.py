@@ -39,6 +39,7 @@ from . import (
     report_users,
     statement_cancellations,
     statement_categories,
+    statement_contas,
     statement_costcenters,
     statement_labels,
     statement_notes,
@@ -336,6 +337,7 @@ def _assemble(statement_id: int) -> dict[str, Any]:
     cat_overrides = statement_categories.get_categories(statement_id)
     label_overrides = statement_labels.get_labels(statement_id)
     cc_overrides = statement_costcenters.get_cost_centers(statement_id)
+    conta_overrides = statement_contas.get_contas(statement_id)
     # transaction_index → [match rows]
     by_idx: dict[int, list] = {}
     for m in matches:
@@ -381,7 +383,10 @@ def _assemble(statement_id: int) -> dict[str, Any]:
             # Charge netted by an estorno → date of the refund (None otherwise).
             "cancelled_by": _fmt_date_br(partner["date"]) if partner else None,
             "date": _fmt_date_br(t.get("date")),
-            "conta": "",  # filled from profile below
+            # Conta Contábil is resolved at render time (`_row_conta`): this
+            # line's override → the account mapped to its kind → the default.
+            "kind": report_profile.account_kind(category, label),
+            "conta_override": conta_overrides.get(i, ""),
             # Detalhamento: per-line override → meaningful matched-receipt
             # description → auto label from the category.
             "detalhe": effective_detalhe(
@@ -471,12 +476,7 @@ def _front_page_html(data: dict, profile: dict) -> str:
     multi_currency = len(col_totals_by_cur) > 1
     grand_totals = {cur: sum(ct.values()) for cur, ct in col_totals_by_cur.items()}
 
-    default_conta = profile.get("conta_contabil") or ""
     default_cc = profile.get("centro_custo") or profile.get("cost_center") or ""
-
-    def _conta_for(col: str) -> str:
-        # Per-column GL account, falling back to the single default.
-        return escape(profile.get(f"conta_{col}") or default_conta or "")
 
     def _amount_cells(col: str, amount: float) -> str:
         cells = []
@@ -508,7 +508,7 @@ def _front_page_html(data: dict, profile: dict) -> str:
             f"<tr>"
             f'<td class="dt">{escape(r["date"])}</td>'
             f'<td class="cc">{cc}</td>'
-            f'<td class="ct">{_conta_for(r["col"])}</td>'
+            f'<td class="ct">{escape(_row_conta(r, profile))}</td>'
             f'<td class="ds">{detalhe}</td>'
             f"{_amount_cells(r['col'], r['amount'])}"
             f'<td class="num tot">{_fmt_brl(r["amount"])}</td>'
@@ -519,7 +519,7 @@ def _front_page_html(data: dict, profile: dict) -> str:
         body_rows.append(
             f"<tr>"
             f'<td class="dt"></td><td class="cc">{escape(default_cc)}</td>'
-            f'<td class="ct">{_conta_for("outros")}</td>'
+            f'<td class="ct">{escape(_iof_conta(profile))}</td>'
             f'<td class="ds">IOF</td>'
             f"{_amount_cells('outros', iof)}"
             f'<td class="num tot">{_fmt_brl(iof)}</td>'
@@ -848,18 +848,23 @@ def cardholder_name(user_id: Optional[int], statement: Optional[dict] = None) ->
 
 # GL accounts ("Conta Contábil") are company-wide, not per-cardholder, so
 # they always come from the global profile — never the resolved user.
-_ACCOUNT_KEYS = (
-    "conta_contabil",
-    "conta_alimentacao",
-    "conta_abastecimento",
-    "conta_hospedagem",
-    "conta_outros",
-)
+_ACCOUNT_KEYS = ("conta_contabil", "contas", "conta_por_tipo")
 
 
 def _with_global_accounts(profile: dict) -> dict:
     g = report_profile.load_profile()
-    return {**profile, **{k: g.get(k, "") for k in _ACCOUNT_KEYS}}
+    return {**profile, **{k: g.get(k) for k in _ACCOUNT_KEYS}}
+
+
+def _row_conta(row: dict, profile: dict) -> str:
+    """A row's Conta Contábil: its per-line override, else the account mapped
+    to its kind of expense, else the default account."""
+    return report_profile.account_for(profile, row.get("kind"), row.get("conta_override"))
+
+
+def _iof_conta(profile: dict) -> str:
+    # IOF is a bank-added line with no category of its own.
+    return report_profile.account_for(profile, "other")
 
 
 def build_statement_report(
@@ -912,7 +917,6 @@ def report_rows_view(
     profile = _with_global_accounts(_resolve_profile(user_id, data["statement"]))
     if vencimento:
         profile["vencimento"] = vencimento
-    default_conta = profile.get("conta_contabil") or ""
     default_cc = profile.get("centro_custo") or profile.get("cost_center") or ""
 
     col_totals = {c: 0.0 for c in _COLS}
@@ -930,7 +934,12 @@ def report_rows_view(
                 "date": r["date"],
                 "cost_center": r["cost_center"],  # raw (receipt-joined or override)
                 "cost_center_effective": r["cost_center"] or default_cc,
-                "conta": profile.get(f"conta_{col}") or default_conta or "",
+                # Effective account, what it would be without the per-line
+                # override, and the override itself ("" = automatic).
+                "conta": _row_conta(r, profile),
+                "conta_auto": report_profile.account_for(profile, r.get("kind")),
+                "conta_override": r.get("conta_override") or "",
+                "kind": r.get("kind") or "other",
                 "detalhe": r["detalhe"],
                 "col": col,
                 "amount": r["amount"],
@@ -945,6 +954,9 @@ def report_rows_view(
         "columns": [{"key": c, "label": _COL_LABELS[c].replace("\n", " ")} for c in _COLS],
         "rows": out_rows,
         "iof": iof,
+        "iof_conta": _iof_conta(profile),
+        # The chart of accounts, for the per-row Conta dropdown.
+        "accounts": profile.get("contas") or [],
         "totals": col_totals,
         "grand_total": sum(col_totals.values()),
         "nome": profile.get("nome") or "",
@@ -993,7 +1005,8 @@ def _assemble_reimbursement(receipts: list, fx_rates: dict | None = None) -> dic
         rows.append(
             {
                 "date": _fmt_date_br(meta.get("date")),
-                "conta": "",
+                "kind": report_profile.account_kind(meta.get("category"), label),
+                "conta_override": "",
                 "detalhe": detalhe,
                 "desc": label,
                 "cost_center": "",

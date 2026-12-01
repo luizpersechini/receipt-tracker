@@ -12,6 +12,7 @@ from ..db import database as db
 from ..services import (
     statement_cancellations,
     statement_categories,
+    statement_contas,
     statement_costcenters,
     statement_labels,
     statement_notes,
@@ -364,6 +365,22 @@ async def set_transaction_cost_center(
         statement_costcenters.set_cost_center, statement_id, transaction_index, value
     )
     return JSONResponse({"success": True, "cost_center": (value or "").strip()})
+
+
+@router.put("/statements/{statement_id}/transactions/{transaction_index}/conta")
+async def set_transaction_conta(
+    statement_id: int, transaction_index: int, body: dict = Body(...)
+):
+    """Override the 'Conta Contábil' for one transaction. Blank clears the
+    override (the report falls back to the account mapped to the expense
+    kind, then the default account)."""
+    await _require_txn_index(statement_id, transaction_index)
+    value = body.get("conta") if isinstance(body, dict) else None
+    value = None if value is None else str(value)
+    if value and len(value.strip()) > 40:
+        raise HTTPException(status_code=422, detail="Account code is too long")
+    await asyncio.to_thread(statement_contas.set_conta, statement_id, transaction_index, value)
+    return JSONResponse({"success": True, "conta": (value or "").strip()})
 
 
 @router.post("/matches")

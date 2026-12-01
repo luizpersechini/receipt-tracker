@@ -31,7 +31,9 @@ XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 @router.get("/report-profile")
 async def get_report_profile():
     profile = await asyncio.to_thread(report_profile.load_profile)
-    return JSONResponse(profile)
+    # `account_kinds` is read-only reference data for the accounts modal
+    # (kind → label); it is not stored and is ignored on PUT.
+    return JSONResponse({**profile, "account_kinds": report_profile.ACCOUNT_KINDS})
 
 
 @router.put("/report-profile")

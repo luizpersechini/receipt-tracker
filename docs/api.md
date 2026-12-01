@@ -357,6 +357,14 @@ the report. Body `{detalhe}`; blank clears the override (the report falls
 back to the auto label derived from the category). 400 if the index is
 out of range, 404 if the statement is gone.
 
+### `PUT /api/statements/{id}/transactions/{index}/conta`
+
+Body `{conta}`. Overrides the Conta Contábil of one statement line; blank
+clears it. A row's account is this override, else the account mapped to its
+kind (`conta_por_tipo`), else `conta_contabil`. Stored in
+`data/statement_contas.json`, re-keyed on reparse and dropped with the
+statement. 400 for an index out of range.
+
 ### `PUT /api/statements/{id}/transactions/{index}/cost-center`
 
 Override the "Centro de Custo+Uneg" value for this line. Body
@@ -492,6 +500,10 @@ per-line PUTs (detalhe / cost-center / category) for open items, or a
 `PATCH /api/receipts/{id}` for matched rows (the receipt drives CC +
 category). 404 if the statement is gone.
 
+Each row also carries `kind`, `conta` (effective account), `conta_auto`
+(what it would be without the per-line override) and `conta_override`; the
+view adds `accounts` (the chart, for the Conta dropdown) and `iof_conta`.
+
 ### `GET /api/reports/reimbursement`
 
 Build + stream the **reimbursement** PDF — the same form built from
@@ -510,13 +522,24 @@ completed report) are excluded. 404 when no receipts match.
 Get / save the **global** report config: the front-page defaults
 (company code, nome, C/C, bank details, …) used as the template for new
 cardholders and the no-match fallback, **and** the company-wide GL
-accounts (`conta_contabil` default + `conta_alimentacao` /
-`conta_abastecimento` / `conta_hospedagem` / `conta_outros`, one per form
-column) plus the default `centro_custo` (Centro de Custo+Uneg). The
-Reports-tab "Accounts" modal PUTs the `conta_*` + `centro_custo` fields
-here. Legacy `conta_combustivel` / `conta_taxi` / `conta_material` keys
-are migrated to `conta_abastecimento` on load. Stored in
+accounts plus the default `centro_custo` (Centro de Custo+Uneg). Stored in
 `data/report_profile.json`.
+
+GL accounts are three keys:
+
+- `conta_contabil` — the default account.
+- `contas` — the chart of accounts, `[{codigo, nome}]`. Blank and duplicate
+  codes are dropped on save.
+- `conta_por_tipo` — `{kind: codigo}`: the account each kind of expense
+  books to. Kinds are `meals`, `transportation`, `fuel`, `lodging`,
+  `travel`, `car_rental` (recognised from the vendor name), `office_supplies`
+  and `other`; unknown kinds are dropped. A PUT replaces the whole map.
+
+`GET` also returns `account_kinds` (kind → label), reference data that is
+not stored. A profile still holding the old one-account-per-form-column keys
+(`conta_alimentacao` / `conta_abastecimento` / `conta_hospedagem` /
+`conta_outros`, or the older `conta_combustivel` / `conta_taxi`) is read as
+the equivalent `conta_por_tipo` until it is saved once.
 
 ### `GET /api/report-users`
 

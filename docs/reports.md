@@ -118,16 +118,26 @@ all fold into the single Abastecimento column. Mapping logic is
 
 ### Conta Contábil (GL accounts)
 
-The report's **Conta Contábil** column shows a different GL account per
-expense column. These are **company-wide** — the same chart of accounts
-for every cardholder — so they live in the global config
-(`report_profile.json`), not on individual users.
+The report's **Conta Contábil** column shows a GL account per row. The
+accounts are **company-wide** — the same chart of accounts for every
+cardholder — so they live in the global config (`report_profile.json`), not
+on individual users.
 
-- Five fields: a default (`conta_contabil`) plus one per column
-  (`conta_alimentacao`, `conta_abastecimento`, `conta_hospedagem`,
-  `conta_outros`). A row uses its column's account, falling back to the
-  default when that's blank. (Legacy `conta_combustivel` / `conta_taxi` /
-  `conta_material` are migrated to `conta_abastecimento` on load.)
+- A **chart of accounts** (`contas`: code + name), a **default account**
+  (`conta_contabil`), and a map from each **kind of expense** to an account
+  (`conta_por_tipo`).
+- A row's account is: its per-line override → the account of its kind → the
+  default. The kind is the row's expense category (meals, transportation,
+  fuel, lodging, travel, office supplies, other), except that a car-rental
+  vendor (Localiza, Movida, Hertz, …) is its own kind. Taxi and fuel share a
+  form column but can book to different accounts.
+- Accounts in the chart that no kind maps to are still selectable per row:
+  the Conta cell in **Review & edit report** is a dropdown ("auto" or any
+  account), saved per statement line.
+- Reimbursement reports use the same kind → account map; they have no
+  per-row override.
+- Profiles saved with the old one-account-per-column fields are converted
+  on load.
 - Edit them — plus the default **Centro de Custo+Uneg** — on the
   **Reports tab → Accounts** ("Contas & centro de custo" modal), saved
   via `PUT /api/report-profile`.
