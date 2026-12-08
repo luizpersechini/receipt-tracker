@@ -145,7 +145,39 @@ receipts. You can drop **multiple** receipts onto the same transaction:
 
 A receipt is still **1:1** — you can't pair the same receipt onto two
 transactions, on this or any other statement (it would double-count on
-the report). Trying returns 409.
+the report). Trying returns 409. The one exception is an installment
+purchase, below.
+
+### Installment purchases (1 receipt → every parcela)
+
+A purchase paid in installments appears as several lines, on one bill or
+on successive ones, each with the original purchase date and the same
+descriptor ending in `NN/MM`: `MERCADOLIVRE*RCHSP01/03`, `…02/03`, `…03/03`.
+There is one receipt for the purchase, so it serves all of them.
+
+- Lines belong to the same purchase when the descriptor before the suffix,
+  the purchase date and the installment count all agree. Each such line
+  carries a grey **Parcela 02/03** badge.
+- Match the receipt to any one parcela and the others that are still open
+  get the same receipt automatically. This runs on **Auto-match**, after a
+  drag-and-drop match and after "Import and match" from Gmail. Carried
+  matches show a link icon and "same receipt as 01/03".
+- A line that already has its own receipt is never overwritten, and a
+  charge cancelled by an estorno is skipped.
+- Auto-match also accepts a receipt whose total equals the installment
+  amount × the count (3 × 493.83 = 1,481.49), so the first parcela can
+  pair by itself. It is a scoring aid only; carry-over does not depend on
+  the amounts.
+- Unlinking a carried match removes just that one; it comes back on the
+  next carry-over unless the line gets a receipt of its own. Unlinking the
+  real match removes the copies carried from it.
+- On the report each bill shows the receipt again as proof for its
+  parcela, and the Detalhamento gains "(parcela 02/03)" unless the text
+  already names it. Totals come from statement lines, so nothing is
+  counted twice.
+
+Logic in `services/statement_installments.py`; computed on read, with the
+carried rows stored as `match_kind="installment"`.
 
 ### 3. Pre-existing
 

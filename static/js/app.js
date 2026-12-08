@@ -1977,6 +1977,7 @@ const Reconcile = (() => {
           ${t.city ? `<span class="recon-city">${_esc(t.city)}</span>` : ""}
           ${isIntl ? `<span class="badge badge-accent recon-cur">${_esc(t.original_currency)}</span>` : ""}
           ${t.credit ? `<span class="badge badge-green" title="Crédito/estorno — não precisa de comprovante">Estorno</span>` : ""}
+          ${t.installment ? `<span class="badge badge-gray" title="Installment ${_esc(t.installment)} of one purchase. Its receipt is shared by every parcela: match one and the others follow.">Parcela ${_esc(t.installment)}</span>` : ""}
           ${cancelHtml}
           ${progressHtml}
         </div>
@@ -2102,10 +2103,17 @@ const Reconcile = (() => {
   }
 
   function _renderMatchTag(m) {
-    const kindIcon =
-      m.kind === "auto"
+    // Carried from a sibling parcela of the same installment purchase.
+    const carried = m.kind === "installment";
+    const from = carried && m.carried_from ? m.carried_from.installment : "";
+    const kindIcon = carried
+      ? `<svg class="recon-kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>`
+      : m.kind === "auto"
         ? `<svg class="recon-kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4M8 16h.01M16 16h.01"/></svg>`
         : `<svg class="recon-kind" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>`;
+    const carriedHtml = carried
+      ? `<span class="recon-carried" title="The same receipt as parcela ${_esc(from || "of this purchase")}. Unlinking that match removes this one too.">same receipt${from ? ` as ${_esc(from)}` : ""}</span>`
+      : "";
     const scoreHtml =
       m.score != null
         ? `<span class="recon-score">${Math.round(m.score * 100)}%</span>`
@@ -2118,6 +2126,7 @@ const Reconcile = (() => {
           <span class="recon-match-amt">${_fmt.money(m.receipt_amount, m.receipt_currency)}</span>
         </span>
         ${scoreHtml}
+        ${carriedHtml}
         <button class="btn btn-ghost btn-sm recon-unlink" data-match="${m.id}" title="Unlink this match">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>

@@ -262,7 +262,11 @@ matches. A transaction can hold **multiple** matches (cumulative
 pairing), so read `matches` (array). `match` is the first entry,
 retained for older callers. `credit` is true for estorno/refund rows
 (negative `amount` — no receipt expected; the board badges them and
-keeps them out of the open-item counts). `cancelled_by` is
+keeps them out of the open-item counts). `installment` is `"02/03"` when
+the row is one parcela of an installment purchase (descriptor ending in
+`NN/MM`), else `null`; a match with `kind: "installment"` was carried from
+a sibling parcela and names it in `carried_from` (`{statement_id,
+transaction_index, installment}`). `cancelled_by` is
 `{statement_id, index, date, statement_filename}` for the other side of
 an exact charge ↔ estorno pair (same description and amount within 60
 days, any statement), else `null`; `settled` is true when the row needs
@@ -384,8 +388,13 @@ best-score-first (a weak early match can't steal a transaction from a
 better one), and amount-only coincidences are gated out — a pair needs
 date support or a genuinely similar vendor.
 
+Installment purchases: carried matches (`match_kind="installment"`) are
+wiped before the run and recomputed after it, so every open parcela of a
+purchase that has a receipt gets that receipt. The amount check also
+accepts a receipt total equal to the installment amount × the count.
+
 Response: `{success, matches, unmatched_receipts,
-unmatched_transactions, total_matched, ...}`.
+unmatched_transactions, total_matched, installments_carried, ...}`.
 
 ### `GET /api/matches`
 
@@ -400,15 +409,20 @@ Create a manual match (drag-drop on the reconcile board).
 { "receipt_id": 1003, "statement_id": 1, "transaction_index": 17 }
 ```
 
-Returns `{id, kind: "manual", score: null}`. **N:1 allowed** — a
-transaction can take multiple receipts (cumulative pairing). A single
-receipt is still 1:1: pairing it twice — on this or any other
-statement — returns 409 (would double-count on the report).
+Returns `{id, kind: "manual", score: null, installments_carried}`. **N:1
+allowed** — a transaction can take multiple receipts (cumulative pairing).
+A single receipt is still 1:1: pairing it twice — on this or any other
+statement — returns 409 (would double-count on the report). Exception: a
+receipt may be matched to several lines when they are parcelas of the same
+installment purchase; matching one carries it to the open siblings
+(`installments_carried`).
 
 ### `DELETE /api/matches/{id}`
 
-Remove a match (auto or manual). Returns 204 with an empty body. The
-linked receipt goes back to `pending` if no other matches reference it.
+Remove a match (auto, manual or installment). Returns 204 with an empty
+body. The linked receipt goes back to `pending` if no other matches
+reference it. Removing a real match also removes the installment copies
+carried from it.
 
 ## Folder scan
 

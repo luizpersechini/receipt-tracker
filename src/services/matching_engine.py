@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from difflib import SequenceMatcher
 
-from . import statement_cancellations
+from . import statement_cancellations, statement_installments
 
 
 def match_receipts_to_statements(
@@ -180,10 +180,18 @@ def _score_parts(meta: dict, txn: dict) -> tuple:
         txn_amount = native_amount
         txn_currency = native_ccy
 
+    def _amount_fit(expected: float) -> float:
+        diff = abs(float(receipt_amount) - expected)
+        tolerance = max(0.02, abs(expected) * 0.01)
+        return max(0.0, 1.0 - diff / tolerance) if diff <= tolerance * 5 else 0.0
+
     if receipt_amount and txn_amount:
-        diff = abs(float(receipt_amount) - float(txn_amount))
-        tolerance = max(0.02, abs(float(txn_amount)) * 0.01)
-        amount_score = max(0.0, 1.0 - diff / tolerance) if diff <= tolerance * 5 else 0.0
+        amount_score = _amount_fit(float(txn_amount))
+        # An installment line bills 1/n of the purchase; the receipt is for
+        # the whole purchase. Accept either reading, whichever fits better.
+        inst = statement_installments.parse(txn.get("description"))
+        if inst:
+            amount_score = max(amount_score, _amount_fit(float(txn_amount) * inst[2]))
     else:
         amount_score = 0.0
     # Currency-mismatch penalty: if both sides declare a currency and they

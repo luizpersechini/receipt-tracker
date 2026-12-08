@@ -4133,3 +4133,10 @@ tr.stmt-archived:hover {
   border-color: var(--accent-border);
   background: var(--accent-bg);
 }
+
+/* Carried installment match: the receipt really sits on a sibling parcela. */
+.recon-carried {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}

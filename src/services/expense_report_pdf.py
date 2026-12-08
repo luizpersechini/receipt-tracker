@@ -41,6 +41,7 @@ from . import (
     statement_categories,
     statement_contas,
     statement_costcenters,
+    statement_installments,
     statement_labels,
     statement_notes,
 )
@@ -125,6 +126,18 @@ def auto_detalhe(category: Optional[str], label: Optional[str]) -> str:
     if cat in _DETALHE_BY_CATEGORY:
         return _DETALHE_BY_CATEGORY[cat]
     return up or "—"
+
+
+def _with_installment(detalhe: str, installment: Optional[str]) -> str:
+    """Append "(parcela 02/03)" to a Detalhamento for an installment line,
+    unless the text already says which parcela it is (the raw descriptor
+    "MERCADOLIVRE*RCHSP02/03", or a label the user typed)."""
+    if not installment:
+        return detalhe
+    k, n = installment.split("/")
+    if re.search(rf"(?<!\d)0?{int(k)}\s*/\s*0?{int(n)}(?!\d)", detalhe or ""):
+        return detalhe
+    return f"{detalhe} (parcela {installment})"
 
 
 # Receipt descriptions that are auto-generated, not real notes — never
@@ -389,11 +402,14 @@ def _assemble(statement_id: int) -> dict[str, Any]:
             "conta_override": conta_overrides.get(i, ""),
             # Detalhamento: per-line override → meaningful matched-receipt
             # description → auto label from the category.
-            "detalhe": effective_detalhe(
-                label_overrides.get(i),
-                category,
-                label,
-                [m.get("receipt_description") for m in ms],
+            "detalhe": _with_installment(
+                effective_detalhe(
+                    label_overrides.get(i),
+                    category,
+                    label,
+                    [m.get("receipt_description") for m in ms],
+                ),
+                statement_installments.label(t),
             ),
             # Raw bank descriptor — kept for the open-items page, which needs
             # the identifying vendor text rather than the generic auto label.

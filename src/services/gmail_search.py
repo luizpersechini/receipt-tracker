@@ -761,6 +761,10 @@ def import_and_match(
             transaction_index=transaction_index,
         )
         db.update_receipt_match_status(rid, "matched")
+        # A parcela's receipt also covers the purchase's other open parcelas.
+        from . import statement_installments
+
+        statement_installments.apply_carry_over()
     return {
         **result,
         "statement_id": statement_id,

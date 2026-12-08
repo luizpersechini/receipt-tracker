@@ -104,6 +104,11 @@ $(date -v-7d +%Y-%m-%d)`.
   the receipts table, not the Gmail label) and non-receipts; import has the
   same duplicate guard (`force` overrides). Saved vendors live in
   `data/gmail_vendors.json` (`services/gmail_vendors.py`), learned on import.
+- Installments: lines ending in `NN/MM` with the same descriptor stem,
+  purchase date and count are one purchase (`services/statement_installments.py`).
+  A receipt is 1:1 with a line EXCEPT across those parcelas; open siblings get
+  carried matches (`match_kind="installment"`, derived: wiped and recomputed
+  by Auto-match, removed when their source match is unlinked).
 - Conta Contábil: company-wide chart (`contas`) + kind → account map
   (`conta_por_tipo`) + default (`conta_contabil`) in `report_profile.json`;
   a report row resolves override (`data/statement_contas.json`, per statement

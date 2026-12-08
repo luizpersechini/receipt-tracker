@@ -647,6 +647,18 @@ def clear_auto_matches_for_statement(statement_id: int):
     conn.close()
 
 
+def delete_matches_of_kind(match_kind: str) -> int:
+    """Delete every match row of one kind, across statements. Returns rows
+    removed. Used for derived kinds that get recomputed (installment carry)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM matches WHERE match_kind = ?", (match_kind,))
+    n = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return n
+
+
 def get_all_matches() -> list:
     conn = get_connection()
     cursor = conn.cursor()

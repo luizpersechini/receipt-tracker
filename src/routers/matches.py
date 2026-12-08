@@ -14,6 +14,7 @@ from ..services import (
     statement_categories,
     statement_contas,
     statement_costcenters,
+    statement_installments,
     statement_labels,
     statement_notes,
 )
@@ -71,6 +72,9 @@ async def run_match():
 
         for statement in statements:
             await asyncio.to_thread(db.clear_auto_matches_for_statement, statement["id"])
+        # Carried installment matches are derived from the real ones: drop
+        # them so the engine sees those lines as open, recompute at the end.
+        await asyncio.to_thread(statement_installments.clear_carried)
         # Reset match_status only for receipts NOT pinned by a manual match.
         for receipt in receipts:
             if receipt["id"] not in manual_receipt_ids:
@@ -102,9 +106,14 @@ async def run_match():
         for receipt in result["unmatched_receipts"]:
             await asyncio.to_thread(db.update_receipt_match_status, receipt["id"], "unmatched")
 
+        # One receipt serves every parcela of an installment purchase: give
+        # the still-open sibling lines the receipt their purchase already has.
+        carried = await _carry_installments()
+
         return JSONResponse(
             {
                 "success": True,
+                "installments_carried": len(carried),
                 "matches": result["matches"],
                 "unmatched_receipts": [
                     {
@@ -125,6 +134,18 @@ async def run_match():
     except Exception as e:
         logger.exception("run_match failed")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _carry_installments() -> list[dict]:
+    """Save carried matches for every installment purchase, skipping charges
+    an estorno already cancelled (they need no receipt)."""
+    statements, matches = await asyncio.gather(
+        asyncio.to_thread(db.get_all_statements), asyncio.to_thread(db.get_all_matches)
+    )
+    cancelled = statement_cancellations.find_cancellations(
+        statements, statement_cancellations.locked_from_matches(matches)
+    )
+    return await asyncio.to_thread(statement_installments.apply_carry_over, set(cancelled))
 
 
 @router.get("/matches")
@@ -209,6 +230,7 @@ async def get_statement_transactions(statement_id: int):
             rmeta = _receipt_metadata(m.get("receipt_metadata"))
             if j == 0:
                 receipt_category = rmeta.get("category")
+            kind = m.get("match_kind") or "auto"
             match_list.append(
                 {
                     "id": m["id"],
@@ -217,7 +239,15 @@ async def get_statement_transactions(statement_id: int):
                     "receipt_amount": rmeta.get("total_amount"),
                     "receipt_currency": rmeta.get("currency"),
                     "score": m.get("match_score"),
-                    "kind": m.get("match_kind") or "auto",
+                    "kind": kind,
+                    # A carried installment match: the sibling line that
+                    # really holds this receipt ({statement_id,
+                    # transaction_index, installment}).
+                    "carried_from": statement_installments.carried_from(
+                        all_statements, all_matches, (statement_id, i), m["receipt_id"]
+                    )
+                    if kind == statement_installments.KIND
+                    else None,
                 }
             )
         # Effective category precedence: matched → receipt's category wins;
@@ -246,6 +276,9 @@ async def get_statement_transactions(statement_id: int):
             # Estorno/refund rows: negative amount, no receipt expected. The
             # board styles them and leaves them out of the open-item counts.
             "credit": bool(raw.get("credit")) or _is_negative(t.get("amount")),
+            # "02/03" when this line is one parcela of an installment
+            # purchase (same descriptor, purchase date and count), else None.
+            "installment": statement_installments.label(t),
             # Other side of an exact charge ↔ estorno pair (None when not
             # cancelled). `settled` = nothing to pair: a credit, or a charge
             # netted by its refund — the board counts it like a matched row.
@@ -403,12 +436,26 @@ async def create_manual_match(body: ManualMatchRequest):
     # one hotel folio charge split across room + restaurant + parking
     # receipts). But a single receipt is still 1:1 — pairing it against
     # two transactions (on ANY statement) would double-count it on reports.
+    # The one exception: the parcelas of a single installment purchase share
+    # its receipt, so a receipt already on a sibling line may be added here.
     all_matches = await asyncio.to_thread(db.get_all_matches)
-    if any(m.get("receipt_id") == body.receipt_id for m in all_matches):
-        raise HTTPException(
-            status_code=409,
-            detail="That receipt is already matched (on this or another statement).",
+    existing = [m for m in all_matches if m.get("receipt_id") == body.receipt_id]
+    if existing:
+        all_statements = await asyncio.to_thread(db.get_all_statements)
+        target = (body.statement_id, body.transaction_index)
+        same = all(
+            statement_installments.same_purchase(
+                all_statements, target, (m.get("statement_id"), m.get("transaction_index"))
+            )
+            for m in existing
         )
+        if not same or any(
+            (m.get("statement_id"), m.get("transaction_index")) == target for m in existing
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="That receipt is already matched (on this or another statement).",
+            )
 
     txn = transactions[body.transaction_index]
     match_id = await asyncio.to_thread(
@@ -421,7 +468,11 @@ async def create_manual_match(body: ManualMatchRequest):
         transaction_index=body.transaction_index,
     )
     await asyncio.to_thread(db.update_receipt_match_status, body.receipt_id, "matched")
-    return JSONResponse({"id": match_id, "kind": "manual", "score": None})
+    # If this line is a parcela, its open siblings take the same receipt.
+    carried = await _carry_installments()
+    return JSONResponse(
+        {"id": match_id, "kind": "manual", "score": None, "installments_carried": len(carried)}
+    )
 
 
 @router.delete("/matches/{match_id}", status_code=204)
@@ -431,6 +482,9 @@ async def delete_match(match_id: int):
     match = await asyncio.to_thread(db.get_match_by_id, match_id)
     if not match:
         raise HTTPException(status_code=404, detail="Match not found")
+    # Carried installment copies exist only because of this match: go with it.
+    for copy_id in await asyncio.to_thread(statement_installments.carried_copies, match):
+        await asyncio.to_thread(db.delete_match_by_id, copy_id)
     await asyncio.to_thread(db.delete_match_by_id, match_id)
     # Flip the receipt — only if it has no other matches across statements.
     receipt_id = match["receipt_id"]

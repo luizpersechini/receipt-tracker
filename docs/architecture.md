@@ -82,6 +82,7 @@ src/
     fx_fetcher.py          AwesomeAPI FX rates with daily cache
     report_generator.py    openpyxl expense-report generator
     expense_report_pdf.py  statement + reimbursement Prestação de Contas PDFs
+    statement_installments.py  parcelas of one purchase share its receipt
     expense_report_xlsx.py editable front-page table as .xlsx
     receipt_pdf.py         single-receipt PDF rendering
     report_profile.py      global report front-page fields (JSON)
