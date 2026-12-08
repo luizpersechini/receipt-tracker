@@ -446,6 +446,50 @@ def test_find_reports_a_failed_search_only_when_nothing_was_found(monkeypatch):
     assert out[0]["candidates"] == [] and out[0]["error"] == "quota"
 
 
+# ─── charge kinds: a descriptor that names what was charged, not by whom ────
+
+
+def test_boarding_fee_searches_airline_senders_not_its_own_words():
+    q = gs.query_for_charge("TAXADEEMBARQUE", "2026-11-28")
+    assert q.startswith("from:(latam OR gol OR voegol OR azul ") and q.endswith("after:2026/11/24 before:2026/12/09")
+    assert "TAXADEEMBARQUE" not in q and "TAXADE" not in q
+    # spaced, with a parcela suffix, and with an alias: the alias leads
+    q = gs.query_for_charge("TAXA DE EMBARQUE 01/02", None, "GOL Smiles")
+    assert q.startswith("(GOL OR Smiles OR from:(latam OR gol ")
+    # any other descriptor is untouched by the hints
+    assert gs.charge_kind("LOCALIZAFAST3DS") is None and gs.charge_kind(None) is None
+    assert "from:" not in gs.query_for_charge("EMBARQUE BAR", None)
+
+
+def test_airline_sender_is_evidence_for_a_boarding_fee_only():
+    fee = _txn("TAXADEEMBARQUE", 190.22, "2026-11-28")
+    gol = {"date": "2026-11-27", "from": "GOL Linhas Aéreas <comunicacaovoegol@acomodacao.voegol.com.br>", "subject": "Aviso GOL: seu voo foi alterado", "snippet": "", "attachments": []}
+    ev = gs._evidence(fee, gol, "")
+    assert ev["vendor"] and ev["kind"].label == "airline" and ev["score"] == 0.4
+    assert 'airline "gol" in sender' in ev["reasons"]
+    # the amount still decides: stated in the email, it ranks as any receipt
+    assert gs._evidence(fee, gol, "Taxa de embarque R$ 190,22")["score"] == 0.9
+    # a bank writing about boarding is not an airline
+    bank = {**gol, "from": "<conta@brasil.santander.example>", "subject": "Seu próximo embarque VIP está disponível!"}
+    assert not gs._evidence(fee, bank, "")["vendor"]
+    # and an airline is no evidence for an ordinary line
+    ev = gs._evidence(_txn("PADARIA REAL", 31.0, "2026-11-28"), gol, "")
+    assert not ev["vendor"] and ev["kind"] is None
+
+
+def test_find_lists_airline_bookings_as_leads_for_a_boarding_fee(monkeypatch):
+    change = _msg("g1", subject="Aviso GOL: seu voo foi alterado", sender="GOL Linhas Aéreas <x@acomodacao.voegol.com.br>", html="<p>novo horário</p>")
+    login = _msg("l1", subject="Novo login na LATAM Airlines", sender="<info@info.latam.com>", html="<p>login</p>")
+    promo = _msg("s1", subject="Seu cupom para comprar milhas chegou!", sender="<smiles@info.smiles.com.br>", html="<p>cupom</p>")
+    svc = FakeGmail([change, login, promo])
+    seen = _by_query(monkeypatch, words=["g1", "l1", "s1"])
+    out = gs.find_for_transactions({"id": 1, "transactions": [_txn("TAXADEEMBARQUE", 190.22)]}, [0], service=svc)
+    assert seen[0].startswith("from:(latam OR gol ")
+    # only the email about a flight is a lead; it is never pre-ticked (< 70%)
+    assert [c["id"] for c in out[0]["candidates"]] == ["g1"] and out[0]["skipped"] == 2
+    assert out[0]["candidates"][0]["score"] == 0.4
+
+
 def _tiny_pdf(text="Receipt R$ 550,00") -> bytes:
     import fitz
 

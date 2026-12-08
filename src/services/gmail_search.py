@@ -89,6 +89,40 @@ DATE_WINDOW_BEFORE = 4
 DATE_WINDOW_AFTER = 10
 
 
+class ChargeKind:
+    """A descriptor that names a kind of charge, not a merchant
+    ("TAXADEEMBARQUE"). Its receipt comes from whoever issues that kind, so
+    the finder searches those senders instead of the descriptor's words."""
+
+    def __init__(self, label: str, descriptor: str, senders: str, subject: str):
+        self.label = label
+        self.descriptor = re.compile(descriptor, re.I)
+        # Words of a From header (display name or domain) that mark such a sender.
+        self.senders = tuple(senders.split())
+        # Subject words that make such a sender's email worth listing even
+        # with no attachment; a promotion or a login notice has none.
+        self.subject = re.compile(subject, re.I)
+
+
+# One entry per kind. A boarding fee is charged apart from the fare (award
+# tickets especially), by the airline or its mileage programme.
+CHARGE_KINDS = (
+    ChargeKind(
+        "airline",
+        r"TAXA\s*DE\s*EMBARQUE",
+        """latam gol voegol azul voeazul smiles tudoazul tap flytap avianca
+        copaair aircanada airfrance klm iberia lufthansa emirates
+        airlines airways aereas aéreas""",
+        r"reserva|\bv[oô]o|passage[mn]|bilhete|e-?ticket|itiner[áa]rio|confirma[çc][ãa]o"
+        r"|recibo|comprovante|flight|booking|receipt",
+    ),
+)
+
+
+def charge_kind(description: Optional[str]) -> Optional[ChargeKind]:
+    return next((k for k in CHARGE_KINDS if k.descriptor.search(description or "")), None)
+
+
 def _tokens(text: Optional[str]) -> list[str]:
     """Alphabetic words of a descriptor or name, camelCase split, noise and
     1–2 letter fragments dropped, order kept, case-insensitively unique."""
@@ -153,13 +187,21 @@ def query_for_charge(
 ) -> Optional[str]:
     """Gmail query for one statement line by merchant words, OR-ed (a card
     descriptor rarely appears whole in the email), with the leading parts
-    of run-together words added and a date window around the charge. None
-    when the descriptor names no merchant ("EC*CLIENTES")."""
-    words = charge_words(description, alias)[:QUERY_MAX_WORDS]
-    terms = list(words)
-    for w in words:
-        if _is_squashed(w):
-            terms.extend(_prefixes(w))
+    of run-together words added and a date window around the charge. A
+    descriptor naming a kind of charge searches that kind's senders
+    instead (`CHARGE_KINDS`). None when the descriptor names no merchant
+    ("EC*CLIENTES")."""
+    kind = charge_kind(description)
+    if kind:
+        # The descriptor's own words say what was charged, not by whom.
+        terms = _tokens(alias)[:QUERY_MAX_WORDS]
+        terms.append("from:(" + " OR ".join(kind.senders) + ")")
+    else:
+        words = charge_words(description, alias)[:QUERY_MAX_WORDS]
+        terms = list(words)
+        for w in words:
+            if _is_squashed(w):
+                terms.extend(_prefixes(w))
     if not terms:
         return None
     q = "(" + " OR ".join(terms) + ")" if len(terms) > 1 else terms[0]
@@ -810,9 +852,21 @@ def _evidence(
         pass
 
     hit = _vendor_evidence(charge_words(txn.get("description"), alias), summary)
+    kind = None
     if hit:
         score += 0.2
         reasons.append(f'"{hit}" in sender/subject')
+    else:
+        # A kind of charge has no merchant word; a sender that issues that
+        # kind (an airline for a boarding fee) stands in for it.
+        kind = charge_kind(txn.get("description"))
+        senders = _sender_words(summary.get("from")) if kind else []
+        hit = next((w for w in senders if w in kind.senders), None) if kind else None
+        if hit:
+            score += 0.2
+            reasons.append(f'{kind.label} "{hit}" in sender')
+        else:
+            kind = None
 
     if summary.get("attachments"):
         score += 0.1
@@ -824,6 +878,8 @@ def _evidence(
         "reasons": reasons,
         "amount": bool(best),
         "vendor": bool(hit),
+        # Set when the vendor evidence is only the kind of sender.
+        "kind": kind,
     }
 
 
@@ -934,8 +990,11 @@ def find_for_transactions(
             # Listed: the amount is there, or it is from the merchant and
             # could hold a receipt (an attachment, or a receipt word in the
             # subject). A merchant's verification code or survey is not.
+            # For a kind of charge the sender is only the right sort, so
+            # the subject must speak of that kind (a booking, a flight).
+            subject_words = ev["kind"].subject if ev["kind"] else _RECEIPT_WORDS
             holds_receipt = bool(summary.get("attachments")) or bool(
-                _RECEIPT_WORDS.search(summary.get("subject") or "")
+                subject_words.search(summary.get("subject") or "")
             )
             if not (ev["amount"] or (ev["vendor"] and holds_receipt)):
                 skipped += 1

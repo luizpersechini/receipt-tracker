@@ -310,6 +310,16 @@ is read for one (text PDFs up to 5 MB, three per line): a rental contract
 or invoice often carries the total only there. The reason then reads
 "amount … found in the PDF".
 
+Some descriptors name a kind of charge, not a merchant. `TAXADEEMBARQUE`
+(a boarding fee, charged apart from the fare on award tickets) is searched
+by the senders that issue it, not by its own words:
+`from:(latam OR gol OR voegol OR azul OR smiles …)`. Such a sender counts
+as merchant evidence (`airline "gol" in sender`), and its email is listed
+when the subject speaks of a booking or flight (reserva, voo, passagem,
+bilhete, confirmação), with or without an attachment. These are leads at
+30–40% unless the email states the amount. Kinds live in `CHARGE_KINDS`
+in `services/gmail_search.py`, one entry each.
+
 An email is listed only when it states the amount, or when it is from the
 merchant and has an attachment or a receipt word in its subject. Being
 near the date is not enough; those are counted and left out. Messages and
