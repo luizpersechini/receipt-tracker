@@ -116,10 +116,38 @@ def test_build_query_excludes_categories_and_imported():
 
 
 def test_query_for_charge_words_and_window():
+    # noise ("SUB") is dropped; the window is 4 days before to 10 after, and
+    # `before:` is exclusive so it sits one day past the last day wanted
     q = gs.query_for_charge("ANTHROPIC* CLAUDE SUB", "2026-09-08")
-    assert q == "(ANTHROPIC OR CLAUDE OR SUB) after:2026/09/04 before:2026/09/15"
-    assert gs.query_for_charge("MERCADOLIVRE*RCHSP01/03", None) == "(MERCADOLIVRE OR RCHSP)"
-    assert gs.query_for_charge("OLLAMA", "2026-09-06") == "OLLAMA after:2026/09/02 before:2026/09/13"
+    assert q == "(ANTHROPIC OR CLAUDE) after:2026/09/04 before:2026/09/19"
+    assert gs.query_for_charge("OLLAMA", "2026-09-06") == "OLLAMA after:2026/09/02 before:2026/09/17"
+    assert gs.query_for_charge("OLLAMA", "not a date") == "OLLAMA"
+
+
+def test_query_for_charge_handles_squashed_and_noisy_descriptors():
+    # a run-together word is also searched by its leading parts: Gmail only
+    # matches whole words, and no email says "LOCALIZAFAST"
+    q = gs.query_for_charge("LOCALIZAFAST3DS 01/03", None)
+    assert q == "(LOCALIZAFAST OR LOCALIZAFAS OR LOCALIZAFA OR LOCALIZAF OR LOCALIZA OR LOCALIZ OR LOCALI)"
+    # "COM" matched every .com sender
+    assert " COM" not in gs.query_for_charge("METALPRICEAPI.COM", None) and "OR COM" not in gs.query_for_charge("X.COM STORE", None)
+    assert gs.query_for_charge("MERCADOLIVRE*RCHSP01/03", None).startswith("(MERCADOLIVRE OR RCHSP OR MERCADOLIVR")
+    assert gs.query_for_charge("DL*UberRides", None) == "(Uber OR Rides)"
+    assert gs.query_for_charge("IFD*iFood", None) == "iFood"
+    # the cut mark is not a word; a saved alias leads
+    assert gs.query_for_charge("FELEMPREEND-CTTOSC", None, "FEL Empreendimentos").startswith("(FEL OR Empreendimentos OR FELEMPREEND OR TOSC")
+    assert "CT" not in gs.charge_words("HILTON GARDE-CT N REBO")
+    # nothing names a merchant: no word search at all
+    assert gs.query_for_charge("EC*CLIENTES", "2026-09-08") is None
+    assert gs.query_for_charge("", None) is None
+
+
+def test_amount_query_spellings_native_amount_and_parcela_total():
+    q = gs.amount_query_for_charge(_txn("LOCALIZAFAST3DS 01/03", 493.83, "2026-11-06"))
+    assert q == '("493,83" OR "493.83" OR "1481,49" OR "1481.49" OR "1.481,49" OR "1,481.49") after:2026/11/02 before:2026/11/17'
+    q = gs.amount_query_for_charge(_txn("METALPRICEAPI.COM", 73.26, None, original_amount=11.99))
+    assert q == '("73,26" OR "73.26" OR "11,99" OR "11.99")'
+    assert gs.amount_query_for_charge(_txn("X", 0)) is None and gs.amount_query_for_charge(_txn("X", None)) is None
 
 
 def test_search_lists_attachments_and_imported_flag(env, monkeypatch):
@@ -315,6 +343,107 @@ def test_find_for_transactions_shares_fetches_and_ranks(monkeypatch):
     assert out[0]["candidates"][0]["id"] == "m1" and out[0]["candidates"][0]["score"] >= 0.7
     assert "after:2026/09/02" in out[0]["query"] and "-category:promotions" in out[0]["query"]
     assert sorted(fetches) == ["m1", "m2"]  # fetched once, reused for line 1
+
+
+def test_com_is_not_vendor_evidence_but_a_leading_part_is():
+    localiza = {"date": "2026-11-21", "from": "<meiosdepagamento@localiza.com>", "subject": "Comprovante de Pagamento", "snippet": "", "attachments": []}
+    # the reported bug: Localiza offered for MetalpriceAPI through "com"
+    ev = gs._evidence(_txn("METALPRICEAPI.COM", 73.26, "2026-11-17", original_amount=11.99), localiza, "Valor R$ 537,05")
+    assert not ev["vendor"] and not ev["amount"] and not any('"com"' in r for r in ev["reasons"])
+    # …and the same sender is evidence for a run-together Localiza line
+    ev = gs._evidence(_txn("LOCALIZACOBRANCA3DS", 537.05, "2026-11-21"), localiza, "Valor R$ 537,05")
+    assert ev["vendor"] and ev["amount"] and ev["score"] == 0.9
+    assert any('"localiza" in sender/subject' == r for r in ev["reasons"])
+    # the mailbox name is not the merchant
+    s = {"date": "2026-11-21", "from": "Billing <billing@pay.example.com>", "subject": "Seu recibo", "snippet": "", "attachments": []}
+    assert not gs._evidence(_txn("BILLINGSERVICESLTDA", 10.0, "2026-11-21"), s, "")["vendor"]
+    # short words must match whole, not inside another word
+    s = {"date": "2026-11-21", "from": "a@b.io", "subject": "Subterraneo", "snippet": "", "attachments": []}
+    assert not gs._evidence(_txn("TER LOJA", 10.0, "2026-11-21"), s, "")["vendor"]
+
+
+def test_amount_without_vendor_stays_below_the_pretick_score():
+    s = {"date": "2026-09-08", "from": "a@b.io", "subject": "Olá", "snippet": "Total R$ 200,00", "attachments": [{"id": "a"}]}
+    ev = gs._evidence(_txn("EC*CLIENTES", 200.0), s, "")
+    assert ev["amount"] and not ev["vendor"] and ev["score"] == gs.NO_VENDOR_CAP < 0.7
+
+
+def test_parcela_matches_the_purchase_total():
+    s = {"date": "2026-09-08", "from": "Localiza <no-reply@e.localiza.com>", "subject": "Seu contrato", "snippet": "", "attachments": []}
+    ev = gs._evidence(_txn("LOCALIZAFAST3DS 01/03", 493.83), s, "Total da locação R$ 1.481,49")
+    assert ev["amount"] and "amount 1481.49 found" in ev["reasons"]
+    assert not gs._evidence(_txn("LOCALIZAFAST3DS", 493.83), s, "Total R$ 1.481,49")["amount"]  # not a parcela
+
+
+def _by_query(monkeypatch, words=(), amount=()):
+    """Gmail fake for the finder: the word search and the amount search
+    return different message ids; every query is recorded."""
+    seen = []
+
+    def fake(service, query, max_results):
+        seen.append(query)
+        return list(amount if query.startswith('("') else words)
+
+    monkeypatch.setattr(gs.gmail_ingest, "list_message_ids", fake)
+    return seen
+
+
+def test_find_drops_date_only_hits_and_searches_by_amount(monkeypatch):
+    noise = _msg("n1", subject="Comunicado do contador", sender="eContador <econtador@sistemas.example.com.br>", html="<p>novas obrigações</p>", atts=[("Comunicado.pdf", "application/pdf")])
+    hit = _msg("h1", subject="Recibo", sender="Loja <vendas@lojinha.example>", html="<p>Total R$ 200,00</p>")
+    svc = FakeGmail([noise, hit])
+    seen = _by_query(monkeypatch, words=["n1"], amount=["n1", "h1"])
+    st = {"id": 1, "transactions": [_txn("EC*CLIENTES", 200.0), _txn("PADARIA REAL", 31.0)]}
+    out = gs.find_for_transactions(st, [0, 1], service=svc)
+    # no merchant words: only the amount search ran for line 0
+    assert out[0]["query"] is None and out[0]["amount_query"].startswith('("200,00" OR "200.00")')
+    assert [c["id"] for c in out[0]["candidates"]] == ["h1"] and out[0]["skipped"] == 1
+    assert out[0]["candidates"][0]["score"] < 0.7
+    # line 1: found near the date, but neither amount nor vendor → nothing listed
+    assert out[1]["candidates"] == [] and out[1]["skipped"] == 2
+    assert out[1]["query"].startswith("(PADARIA OR REAL)")
+    assert len(seen) == 3 and sum(q.startswith('("') for q in seen) == 2
+
+
+def test_find_reads_the_pdf_when_the_body_states_no_amount(monkeypatch):
+    opening = _msg("c1", subject="Aqui está o documento referente ao seu contrato", sender="Localiza <no-reply@e.localiza.com>", html="<p>Seu contrato foi aberto.</p>", atts=[("Localiza_Contrato.pdf", "application/pdf")])
+    promo = _msg("c2", subject="Seu aluguel rendeu pontos", sender="Localiza <no-reply@e.localiza.com>", html="<p>pontos</p>", atts=[("regras.pdf", "application/pdf")])
+    code = _msg("c3", subject="Localiza Assinatura: Código de verificação", sender="<noreply@localiza.com>", html="<p>123456</p>")
+    svc = FakeGmail([opening, promo, code], attachments={("c1", "att0"): _tiny_pdf("Total previsto R$ 1.481,49"), ("c2", "att0"): _tiny_pdf("Regulamento")})
+    fetched = []
+    orig = gs.fetch_attachment
+    monkeypatch.setattr(gs, "fetch_attachment", lambda s, mid, aid: (fetched.append(mid), orig(s, mid, aid))[1])
+    _by_query(monkeypatch, words=["c1", "c2", "c3"])
+    st = {"id": 1, "transactions": [_txn("LOCALIZAFAST3DS 01/03", 493.83), _txn("LOCALIZAFAST3DS 02/03", 493.83)]}
+    out = gs.find_for_transactions(st, [0, 1], service=svc)
+    for line in out:
+        top, second = line["candidates"]
+        assert top["id"] == "c1" and "amount 1481.49 found in the PDF" in top["reasons"]
+        assert top["score"] == 1.0 and second["id"] == "c2" and second["score"] == 0.5
+        # from the merchant, but no attachment and no receipt word: not listed
+        assert line["skipped"] == 1
+    assert sorted(fetched) == ["c1", "c2"]  # each PDF read once, shared by both parcelas
+
+
+def test_find_survives_unreadable_pdfs_and_caps_the_reads(monkeypatch):
+    msgs = [_msg(f"m{i}", subject="Localiza: aviso", sender="x@localiza.com", html="<p>oi</p>", atts=[("doc.pdf", "application/pdf")]) for i in range(5)]
+    svc = FakeGmail(msgs, attachments={(f"m{i}", "att0"): b"not a pdf" for i in range(5)})
+    fetched = []
+    orig = gs.fetch_attachment
+    monkeypatch.setattr(gs, "fetch_attachment", lambda s, mid, aid: (fetched.append(mid), orig(s, mid, aid))[1])
+    _by_query(monkeypatch, words=[m["id"] for m in msgs])
+    out = gs.find_for_transactions({"id": 1, "transactions": [_txn("LOCALIZARACLOTE", 136.67)]}, [0], max_per_txn=5, service=svc)
+    assert len(out[0]["candidates"]) == 5 and all(c["score"] == 0.5 for c in out[0]["candidates"])
+    assert len(fetched) == gs.MAX_PDF_PEEKS
+
+
+def test_find_reports_a_failed_search_only_when_nothing_was_found(monkeypatch):
+    def boom(service, query, max_results):
+        raise RuntimeError("quota")
+
+    monkeypatch.setattr(gs.gmail_ingest, "list_message_ids", boom)
+    out = gs.find_for_transactions({"id": 1, "transactions": [_txn("OLLAMA", 10.0)]}, [0], service=FakeGmail([]))
+    assert out[0]["candidates"] == [] and out[0]["error"] == "quota"
 
 
 def _tiny_pdf(text="Receipt R$ 550,00") -> bytes:

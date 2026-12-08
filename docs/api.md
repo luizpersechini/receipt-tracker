@@ -769,10 +769,13 @@ importable attachment nor an HTML body. Logic in `services/gmail_search.py`.
 
 Body `{statement_id, indices?, max_per_txn?=3}`. Read-only. For each open
 line (no match, not a credit, not cancelled by an estorno; intersected
-with `indices` when given) runs the charge query and returns
-`{statement_id, results:[{index, query, candidates:[<search message
-fields> + score (0–1), reasons:[str], existing_receipt]}]}`, candidates
-ranked by score.
+with `indices` when given) runs the merchant-word query and the amount
+query and returns `{statement_id, results:[{index, query, amount_query,
+skipped, candidates:[<search message fields> + score (0–1), reasons:[str],
+existing_receipt]}]}`, candidates ranked by score. `query` is null when the
+descriptor has no merchant word; `skipped` counts emails found near the
+date that showed neither the amount nor the merchant. May download PDF
+attachments to look for the amount.
 Scoring rules in `docs/reconcile.md`. 404 unknown statement, 400 when
 Gmail isn't connected, 502 on a Gmail API error.
 

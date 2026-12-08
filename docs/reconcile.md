@@ -281,16 +281,39 @@ for every open line of the statement: no receipt, not a credit, not
 cancelled by an estorno. Each open item also has a **Find receipt** button
 for just that line.
 
-Per line the query is the first three alphabetic words of the descriptor,
-OR-ed, plus a window from four days before to seven days after the posting
-date (`(ANTHROPIC OR CLAUDE OR SUB) after:2026/09/04 before:2026/09/15`),
-with promotions/social excluded. Every email found is scored: +0.5 when the
-line's BRL amount (or the native amount on international lines) appears in
-the subject, snippet or body, +0.3 when a number within 7% does (IOF/FX
+Each line is searched twice, in a window from four days before to ten days
+after the charge date, with promotions/social excluded:
+
+- **By merchant words.** The descriptor's alphabetic words, OR-ed, with the
+  vendor alias first when the line has one. Noise is dropped (`COM`, `WWW`,
+  `LTDA`, `CLIENTES`, processor prefixes like `IFD`), camelCase is split
+  (`UberRides`), and a run-together word of 10+ letters is also searched by
+  its leading parts, because Gmail only matches whole words:
+  `(LOCALIZAFAST OR LOCALIZAFAS OR … OR LOCALIZA OR LOCALIZ OR LOCALI)`.
+  A descriptor with no merchant word (`EC*CLIENTES`) skips this search.
+- **By amount.** Any email stating the line's value in Brazilian or US
+  notation (`"136,67" OR "136.67"`): the BRL amount, the native amount on
+  international lines, and for a parcela the purchase total (amount × count).
+
+Every email found is scored: +0.5 when one of those amounts appears in the
+subject, snippet or body, +0.3 when a number within 7% does (IOF/FX
 spread, e.g. Anthropic R$550 vs the R$580.44 card line), +0.2 / +0.1 for a
-posting-date gap of ≤2 / ≤7 days, +0.2 when a descriptor word appears in
-the sender or subject, +0.1 for a PDF/image attachment. Messages are
-fetched once per run and shared between lines of the same vendor.
+date gap of ≤2 / ≤10 days, +0.2 for merchant evidence, +0.1 for a PDF/image
+attachment. Merchant evidence is one of the line's words in the sender
+(display name or domain, not the mailbox name) or subject, or a sender or
+subject word that a run-together descriptor starts with (`localiza` for
+`LOCALIZAFAST3DS`). Without merchant evidence the score is capped at 65%,
+so an amount found in an unrelated email is never pre-ticked.
+
+When an email is from the merchant but states no amount, its PDF attachment
+is read for one (text PDFs up to 5 MB, three per line): a rental contract
+or invoice often carries the total only there. The reason then reads
+"amount … found in the PDF".
+
+An email is listed only when it states the amount, or when it is from the
+merchant and has an attachment or a receipt word in its subject. Being
+near the date is not enough; those are counted and left out. Messages and
+PDFs are fetched once per run and shared between lines of the same vendor.
 
 The modal lists each line with its top three candidates, score and
 reasons; the best one is pre-ticked when it scores ≥70%. **Import and

@@ -63,29 +63,131 @@ def build_query(
 
 
 _DROP_TOKENS = re.compile(r"[^A-Za-zÀ-ÿ]+")
+_CAMEL = re.compile(r"(?<=[a-zà-ÿ]{2})(?=[A-ZÀ-Þ])")  # UberRides, not iFood
+# Tokens that say nothing about who the merchant is: TLDs and URL parts,
+# company suffixes, card-processor prefixes and filler. "COM" alone used to match
+# every .com sender.
+_NOISE = frozenset(
+    """com www http https net org gov edu ltda eireli epp mei inc llc
+    cliente clientes pending help sub the and for que por para
+    ifd pag tst ebn""".split()
+)
+# Sender parts that are not the merchant either.
+_SENDER_NOISE = _NOISE | frozenset(
+    """mail email mailer news info noreply reply naoresponder nao responder
+    contato atendimento suporte support billing invoice invoices receipts
+    payments pagamentos team hello notifications notification""".split()
+)
+# A run-together descriptor ("LOCALIZAFAST3DS") is searched by its leading
+# parts too, since Gmail only matches whole words.
+SQUASHED_MIN = 10
+PREFIX_MIN = 6
+PREFIX_MAX_TERMS = 7
+QUERY_MAX_WORDS = 4
+# Emails this many days before / after the charge date are searched.
+DATE_WINDOW_BEFORE = 4
+DATE_WINDOW_AFTER = 10
 
 
-def query_for_charge(description: str, date_iso: Optional[str]) -> str:
-    """Gmail query for one statement line: the alphabetic words of the
-    descriptor (≥3 chars, max 3), OR-ed because card descriptors carry
-    noise tokens ("SUB", "COM") that rarely appear in the email, plus a
-    date window around the charge that keeps the OR from matching too much."""
-    words = [w for w in _DROP_TOKENS.split(description or "") if len(w) >= 3][:3]
-    if len(words) > 1:
-        q = "(" + " OR ".join(words) + ")"
-    else:
-        q = words[0] if words else (description or "").strip()
-    if date_iso:
-        try:
-            d = datetime.fromisoformat(date_iso[:10]).date()
-            from datetime import timedelta
+def _tokens(text: Optional[str]) -> list[str]:
+    """Alphabetic words of a descriptor or name, camelCase split, noise and
+    1–2 letter fragments dropped, order kept, case-insensitively unique."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for run in _DROP_TOKENS.split(text or ""):
+        for w in _CAMEL.split(run):
+            lw = w.lower()
+            if len(w) >= 3 and lw not in _NOISE and lw not in seen:
+                seen.add(lw)
+                out.append(w)
+    return out
 
-            a = (d - timedelta(days=4)).strftime("%Y/%m/%d")
-            b = (d + timedelta(days=7)).strftime("%Y/%m/%d")
-            q = f"{q} after:{a} before:{b}"
-        except ValueError:
-            pass
-    return q
+
+def _is_squashed(word: str) -> bool:
+    return len(word) >= SQUASHED_MIN and (word.isupper() or word.islower())
+
+
+def _prefixes(word: str) -> list[str]:
+    """Leading parts of a run-together word, longest first:
+    LOCALIZAFAST → LOCALIZAFAS … LOCALIZA … LOCALI."""
+    top = min(len(word) - 1, PREFIX_MIN + PREFIX_MAX_TERMS - 1)
+    return [word[:n] for n in range(top, PREFIX_MIN - 1, -1)]
+
+
+def charge_words(description: Optional[str], alias: Optional[str] = None) -> list[str]:
+    """Words that identify the merchant of a statement line: the alias (a
+    readable name, when the user or a receipt gave one) first, then the
+    descriptor's own words."""
+    from . import statement_installments
+
+    parsed = statement_installments.parse(description)
+    stem = parsed[0] if parsed else (description or "")
+    stem = stem.replace("-CT", " ")  # the issuer's cut mark, not a word
+    out: list[str] = []
+    seen: set[str] = set()
+    for w in _tokens(alias) + _tokens(stem):
+        if w.lower() not in seen:
+            seen.add(w.lower())
+            out.append(w)
+    return out
+
+
+def _window(date_iso: Optional[str]) -> str:
+    """` after:… before:…` around the charge date; Gmail's `before:` is
+    exclusive, so it is set one day past the last day wanted."""
+    if not date_iso:
+        return ""
+    try:
+        d = datetime.fromisoformat(date_iso[:10]).date()
+    except ValueError:
+        return ""
+    from datetime import timedelta
+
+    a = (d - timedelta(days=DATE_WINDOW_BEFORE)).strftime("%Y/%m/%d")
+    b = (d + timedelta(days=DATE_WINDOW_AFTER + 1)).strftime("%Y/%m/%d")
+    return f" after:{a} before:{b}"
+
+
+def query_for_charge(
+    description: str, date_iso: Optional[str], alias: Optional[str] = None
+) -> Optional[str]:
+    """Gmail query for one statement line by merchant words, OR-ed (a card
+    descriptor rarely appears whole in the email), with the leading parts
+    of run-together words added and a date window around the charge. None
+    when the descriptor names no merchant ("EC*CLIENTES")."""
+    words = charge_words(description, alias)[:QUERY_MAX_WORDS]
+    terms = list(words)
+    for w in words:
+        if _is_squashed(w):
+            terms.extend(_prefixes(w))
+    if not terms:
+        return None
+    q = "(" + " OR ".join(terms) + ")" if len(terms) > 1 else terms[0]
+    return q + _window(date_iso)
+
+
+def _amount_spellings(value: float) -> list[str]:
+    """136.67 → "136,67", "136.67"; 1481.49 also with thousands marks."""
+    whole, cents = f"{value:.2f}".split(".")
+    out = [f"{whole},{cents}", f"{whole}.{cents}"]
+    if len(whole) > 3:
+        grouped = f"{int(whole):,}"
+        out += [f"{grouped.replace(',', '.')},{cents}", f"{grouped}.{cents}"]
+    return out
+
+
+def amount_query_for_charge(txn: dict) -> Optional[str]:
+    """Gmail query for one statement line by its value: any email in the
+    window that states the amount (the bill amount, the native-currency
+    amount, or a parcela's purchase total), whoever sent it."""
+    spellings: list[str] = []
+    for value in _targets(txn):
+        for sp in _amount_spellings(value):
+            if sp not in spellings:
+                spellings.append(sp)
+    if not spellings:
+        return None
+    return "(" + " OR ".join(f'"{sp}"' for sp in spellings) + ")" + _window(txn.get("date"))
 
 
 # ─── Search ──────────────────────────────────────────────────────────────────
@@ -577,8 +679,12 @@ _NUM_RE = re.compile(r"(?<![\w.,])\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})(?![\w])|(?<
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 AMOUNT_TOLERANCE = 0.07  # IOF + FX spread between the email and the card line
-DATE_WINDOW_BEFORE = 4
-DATE_WINDOW_AFTER = 7
+# Without a merchant word in the sender or subject, an amount found in some
+# email is a lead, not a match: keep it under the pre-tick threshold.
+NO_VENDOR_CAP = 0.65
+MAX_PDF_PEEKS = 3  # per statement line
+MAX_PDF_BYTES = 5 * 1024 * 1024
+MAX_PDF_PAGES = 6
 
 
 def _body_text(message: dict) -> str:
@@ -603,8 +709,12 @@ def _numbers_in(text: str) -> list[float]:
 
 
 def _targets(txn: dict) -> list[float]:
+    """Values an email may state for this line: the bill amount, the
+    native-currency amount, and for a parcela the whole purchase."""
+    from . import statement_installments
+
     raw = txn.get("raw_data") or {}
-    vals = []
+    vals: list[float] = []
     for v in (txn.get("amount"), raw.get("original_amount")):
         try:
             f = abs(float(v))
@@ -612,30 +722,79 @@ def _targets(txn: dict) -> list[float]:
                 vals.append(f)
         except (TypeError, ValueError):
             pass
+    inst = statement_installments.parse(txn.get("description"))
+    if inst and vals:
+        vals.append(round(vals[0] * inst[2], 2))
     return vals
 
 
-def score_candidate(txn: dict, summary: dict, body: str) -> tuple[float, list[str]]:
-    """Evidence score in [0, 1] with human-readable reasons."""
-    score = 0.0
-    reasons: list[str] = []
-    nums = _numbers_in(f"{summary.get('subject') or ''} {summary.get('snippet') or ''} {body}")
+def _amount_evidence(targets: list[float], nums: list[float]) -> Optional[tuple[str, float]]:
     best = None
-    for t in _targets(txn):
+    for t in targets:
         for n in nums:
             if abs(n - t) < 0.005:
-                best = ("exact", t)
-                break
-            if abs(n - t) / t <= AMOUNT_TOLERANCE and (best is None or best[0] != "exact"):
+                return ("exact", t)
+            if abs(n - t) / t <= AMOUNT_TOLERANCE and best is None:
                 best = ("near", n)
-        if best and best[0] == "exact":
-            break
+    return best
+
+
+_ADDR = re.compile(r"<?([^\s<>@]+)@([^\s<>]+)>?")
+
+
+def _sender_words(sender: Optional[str]) -> list[str]:
+    """Merchant-bearing words of a From header: the display name and the
+    domain labels. The mailbox name (noreply, billing…) and TLDs are not."""
+    sender = sender or ""
+    m = _ADDR.search(sender)
+    display = sender[: m.start()] if m else sender
+    domain = m.group(2) if m else ""
+    words = [w.lower() for w in _DROP_TOKENS.split(f"{display} {domain}")]
+    return [w for w in words if len(w) >= 3 and w not in _SENDER_NOISE]
+
+
+def _vendor_evidence(words: list[str], summary: dict) -> Optional[str]:
+    """The word tying this email to the merchant, or None. Either one of
+    the line's words appears in the sender or subject, or a sender/subject
+    word is the leading part of a run-together descriptor word
+    ("localiza" for LOCALIZAFAST)."""
+    sender = _sender_words(summary.get("from"))
+    subject = [w.lower() for w in _DROP_TOKENS.split(summary.get("subject") or "") if len(w) >= 3]
+    hay_words = set(sender) | {w for w in subject if w not in _NOISE}
+    hay = " ".join(sender + subject)
+    for w in (x.lower() for x in words):
+        # Short words must match whole; longer ones may sit inside a word.
+        if (len(w) >= 5 and w in hay) or w in hay_words:
+            return w
+    squashed = [x.lower() for x in words if _is_squashed(x)]
+    for h in sorted(hay_words, key=len, reverse=True):
+        floor = 5 if h in sender else PREFIX_MIN
+        if len(h) >= floor and any(x != h and x.startswith(h) for x in squashed):
+            return h
+    return None
+
+
+def _evidence(
+    txn: dict, summary: dict, body: str, *, alias: Optional[str] = None, pdf_text: str = ""
+) -> dict:
+    """Score in [0, 1] with human-readable reasons, plus which kinds of
+    evidence it rests on (`amount`, `vendor`)."""
+    score = 0.0
+    reasons: list[str] = []
+    targets = _targets(txn)
+    text = f"{summary.get('subject') or ''} {summary.get('snippet') or ''} {body}"
+    best = _amount_evidence(targets, _numbers_in(text))
+    where = ""
+    if pdf_text and not (best and best[0] == "exact"):
+        in_pdf = _amount_evidence(targets, _numbers_in(pdf_text))
+        if in_pdf and (best is None or in_pdf[0] == "exact"):
+            best, where = in_pdf, " in the PDF"
     if best and best[0] == "exact":
         score += 0.5
-        reasons.append(f"amount {best[1]:.2f} found")
+        reasons.append(f"amount {best[1]:.2f} found{where}")
     elif best:
         score += 0.3
-        reasons.append(f"amount {best[1]:.2f} within {int(AMOUNT_TOLERANCE * 100)}%")
+        reasons.append(f"amount {best[1]:.2f} within {int(AMOUNT_TOLERANCE * 100)}%{where}")
 
     try:
         from datetime import date
@@ -650,9 +809,7 @@ def score_candidate(txn: dict, summary: dict, body: str) -> tuple[float, list[st
     except ValueError:
         pass
 
-    words = [w.lower() for w in _DROP_TOKENS.split(txn.get("description") or "") if len(w) >= 3]
-    hay = f"{summary.get('from') or ''} {summary.get('subject') or ''}".lower()
-    hit = next((w for w in words if w in hay), None)
+    hit = _vendor_evidence(charge_words(txn.get("description"), alias), summary)
     if hit:
         score += 0.2
         reasons.append(f'"{hit}" in sender/subject')
@@ -660,7 +817,47 @@ def score_candidate(txn: dict, summary: dict, body: str) -> tuple[float, list[st
     if summary.get("attachments"):
         score += 0.1
         reasons.append("has attachment")
-    return min(1.0, round(score, 2)), reasons
+    if not hit:
+        score = min(score, NO_VENDOR_CAP)
+    return {
+        "score": min(1.0, round(score, 2)),
+        "reasons": reasons,
+        "amount": bool(best),
+        "vendor": bool(hit),
+    }
+
+
+def score_candidate(
+    txn: dict, summary: dict, body: str, *, alias: Optional[str] = None
+) -> tuple[float, list[str]]:
+    """Evidence score in [0, 1] with human-readable reasons."""
+    ev = _evidence(txn, summary, body, alias=alias)
+    return ev["score"], ev["reasons"]
+
+
+def _pdf_text(service, summary: dict) -> str:
+    """Text of the email's main PDF attachment, for amounts the body does
+    not state (a rental contract, an invoice). Empty when there is no PDF,
+    it is too large, it has no text layer, or anything fails."""
+    pdfs = [
+        a
+        for a in summary.get("attachments") or []
+        if (a.get("mime") == "application/pdf" or (a.get("filename") or "").lower().endswith(".pdf"))
+        and 0 < int(a.get("size") or 0) <= MAX_PDF_BYTES
+    ]
+    att = preferred_attachment(pdfs)
+    if not att:
+        return ""
+    try:
+        import fitz  # PyMuPDF
+
+        data = fetch_attachment(service, summary["id"], att["id"])
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            pages = [doc[i].get_text() for i in range(min(len(doc), MAX_PDF_PAGES))]
+        return _WS_RE.sub(" ", " ".join(pages))
+    except Exception as e:  # noqa: BLE001
+        logger.info("gmail find: could not read PDF of %s: %s", summary.get("id"), e)
+        return ""
 
 
 def find_for_transactions(
@@ -668,31 +865,58 @@ def find_for_transactions(
     indices: list[int],
     *,
     max_per_txn: int = 3,
-    max_messages: int = 15,
+    max_messages: int = 25,
     service=None,
 ) -> list[dict]:
-    """[{index, query, candidates:[summary + score + reasons]}] per line.
-    Messages are fetched once per run and shared between lines."""
+    """[{index, query, amount_query, candidates:[summary + score + reasons],
+    skipped}] per line. `query` is None for a descriptor with no merchant
+    words; such a line is searched by amount only.
+
+    Each line is searched twice, by merchant words and by amount. A message
+    is listed when it states the amount, or when it comes from the merchant
+    and has an attachment or a receipt word in its subject; `skipped` counts
+    the ones found but dropped. A merchant-matched email whose body states
+    no amount gets its PDF read for one. Messages and PDFs are fetched once per run and shared between
+    lines."""
+    from . import vendor_aliases
+
     service = service or gmail_ingest.get_service()
     if service is None:
         raise RuntimeError("Gmail isn't connected")
     txns = statement.get("transactions") or []
     label_id = _find_label_id(service, settings.gmail_processed_label)
     index = gmail_dedupe.ReceiptIndex.load()
+    aliases = vendor_aliases.get_map()
     cache: dict[str, tuple[dict, str]] = {}
+    pdf_cache: dict[str, str] = {}
     out = []
     for i in indices:
         if i < 0 or i >= len(txns):
             continue
         t = txns[i]
-        q = build_query(query_for_charge(t.get("description") or "", t.get("date")))
-        try:
-            ids = gmail_ingest.list_message_ids(service, q, max_messages)
-        except Exception as e:  # noqa: BLE001
-            logger.warning("gmail find failed for line %s: %s", i, e)
-            out.append({"index": i, "query": q, "candidates": [], "error": str(e)})
+        alias = vendor_aliases.alias_for(t.get("description"), aliases)
+        q = query_for_charge(t.get("description") or "", t.get("date"), alias)
+        q = build_query(q) if q else None
+        amount_q = amount_query_for_charge(t)
+        amount_q = build_query(amount_q) if amount_q else None
+        ids: list[str] = []
+        error = None
+        for query in (q, amount_q):
+            if not query:
+                continue
+            try:
+                found = gmail_ingest.list_message_ids(service, query, max_messages)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("gmail find failed for line %s: %s", i, e)
+                error = str(e)
+                continue
+            ids.extend(m for m in found if m not in ids)
+        if error and not ids:
+            out.append({"index": i, "query": q, "amount_query": amount_q, "candidates": [], "skipped": 0, "error": error})
             continue
         cands = []
+        skipped = 0
+        peeks = 0
         for mid in ids:
             if mid not in cache:
                 msg = gmail_ingest.fetch_message(service, mid)
@@ -700,10 +924,33 @@ def find_for_transactions(
                 summary["existing_receipt"] = index.find_for_email(summary, _amounts(summary, body))
                 cache[mid] = (summary, body)
             summary, body = cache[mid]
-            score, reasons = score_candidate(t, summary, body)
-            cands.append({**summary, "score": score, "reasons": reasons})
+            ev = _evidence(t, summary, body, alias=alias)
+            if ev["vendor"] and not ev["amount"] and (mid in pdf_cache or peeks < MAX_PDF_PEEKS):
+                if mid not in pdf_cache:
+                    peeks += 1
+                    pdf_cache[mid] = _pdf_text(service, summary)
+                if pdf_cache[mid]:
+                    ev = _evidence(t, summary, body, alias=alias, pdf_text=pdf_cache[mid])
+            # Listed: the amount is there, or it is from the merchant and
+            # could hold a receipt (an attachment, or a receipt word in the
+            # subject). A merchant's verification code or survey is not.
+            holds_receipt = bool(summary.get("attachments")) or bool(
+                _RECEIPT_WORDS.search(summary.get("subject") or "")
+            )
+            if not (ev["amount"] or (ev["vendor"] and holds_receipt)):
+                skipped += 1
+                continue
+            cands.append({**summary, "score": ev["score"], "reasons": ev["reasons"]})
         cands.sort(key=lambda c: (-c["score"], c.get("date") or ""))
-        out.append({"index": i, "query": q, "candidates": cands[:max_per_txn]})
+        out.append(
+            {
+                "index": i,
+                "query": q,
+                "amount_query": amount_q,
+                "candidates": cands[:max_per_txn],
+                "skipped": skipped,
+            }
+        )
     return out
 
 

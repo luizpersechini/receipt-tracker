@@ -2955,7 +2955,11 @@ const Reconcile = (() => {
                 </label>`;
               })
               .join("")
-          : `<div class="gf-none">No email found for <code>${_esc(r.query)}</code>${r.error ? ` · ${_esc(r.error)}` : ""}</div>`;
+          : `<div class="gf-none" title="${_esc(
+              "Searched: " + [r.query, r.amount_query].filter(Boolean).join("  |  "),
+            )}">No email states this amount or comes from this vendor (4 days before to 10 after the charge).${
+              r.skipped ? ` ${r.skipped} found near the date showed no sign of being its receipt.` : ""
+            }${r.error ? ` · ${_esc(r.error)}` : ""}</div>`;
         return `<div class="gf-line" data-index="${r.index}">
           <div class="gf-line-head">
             <span class="gf-date">${_fmt.date(t.date)}</span>

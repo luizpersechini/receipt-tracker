@@ -99,6 +99,11 @@ $(date -v-7d +%Y-%m-%d)`.
   `STRUCTURE_BACKEND=anthropic`, `CATEGORY_BACKEND=typesafe`,
   `SEGMENT_BACKEND=typesafe` or `GMAIL_FILTER_BACKEND=typesafe` (FX rates +
   Gmail also optional)
+- Gmail receipt finder (`gmail_search.find_for_transactions`, Reconcile
+  "Find receipts in Gmail"): per open line, one search by merchant words
+  (noise dropped, leading parts of run-together words, alias first) and one
+  by amount; lists an email only with amount or merchant evidence; reads a
+  merchant email's PDF for the amount. Read-only until import.
 - Gmail search (`services/gmail_search.py`): 60-day default window; hides
   e-mails already in the app by content (`services/gmail_dedupe.py`, checks
   the receipts table, not the Gmail label) and non-receipts; import has the
