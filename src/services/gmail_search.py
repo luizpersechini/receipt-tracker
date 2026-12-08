@@ -233,6 +233,22 @@ def _screen(
     return kept, hidden
 
 
+def _labelled_ids(service, q: str, days: Optional[int]) -> list:
+    """Ids of the e-mails matching `q` that this app already imported (they
+    carry the processed label). The default search excludes them inside the
+    Gmail query, so they never reach `_screen`; this is how they still get
+    counted as "already in the app". Ids only — no message is fetched."""
+    label = settings.gmail_processed_label
+    if not label:
+        return []
+    query = f"{build_query(q, include_imported=True, days=days)} label:{label}"
+    try:
+        return gmail_ingest.list_message_ids(service, query, MAX_RESULTS)
+    except Exception as e:  # noqa: BLE001 — a count must never fail the search
+        logger.warning("gmail imported-count failed: %s", e)
+        return []
+
+
 def search(
     q: str,
     max_results: int = 25,
@@ -255,6 +271,8 @@ def search(
     # Over-fetch: the filters below remove rows after the Gmail query ran.
     rows = _collect(service, query, min(MAX_RESULTS, n * 2), label_id)
     messages, hidden = _screen(rows, include_imported=include_imported, show_all=show_all)
+    if not include_imported:
+        hidden["in_app"] += len(_labelled_ids(service, q, days))
     return {"query": query, "messages": messages[:n], "hidden": hidden}
 
 
@@ -275,11 +293,14 @@ def check_vendors(
     label_id = _find_label_id(service, settings.gmail_processed_label)
     rows: list[tuple[dict, str]] = []
     seen: set[str] = set()
+    labelled: set[str] = set()
     errors: list[str] = []
     for v in vendors:
         query = build_query(v.get("query") or "", include_imported=include_imported, days=days)
         try:
             found = _collect(service, query, per_vendor, label_id)
+            if not include_imported:
+                labelled.update(_labelled_ids(service, v.get("query") or "", days))
         except Exception as e:  # noqa: BLE001 — one bad saved query mustn't sink the sweep
             logger.warning("gmail vendor check failed for %r: %s", v.get("name"), e)
             errors.append(f"{v.get('name')}: {e}")
@@ -291,6 +312,7 @@ def check_vendors(
             summary["vendor"] = v.get("name")
             rows.append((summary, body))
     messages, hidden = _screen(rows, include_imported=include_imported, show_all=show_all)
+    hidden["in_app"] += len(labelled)
     messages.sort(key=lambda m: m.get("date") or "", reverse=True)
     return {"vendors": len(vendors), "messages": messages, "hidden": hidden, "errors": errors}
 

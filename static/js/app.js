@@ -5461,6 +5461,7 @@ document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
 const gmailSearch = {
   messages: [],
   vendors: [],
+  hidden: {}, // what the last lookup's filters removed: {in_app, not_receipt}
   rerun: null, // re-issues the last search / vendor sweep when a filter changes
   seq: 0, // newest request wins — a slower, older response is dropped
 };
@@ -5497,7 +5498,15 @@ function _gmailRenderResults() {
   const host = $("gmailSearchResults");
   const actions = $("gmailSearchActions");
   if (!gmailSearch.messages.length) {
-    host.innerHTML = `<div class="status-msg">No matching emails.</div>`;
+    // An empty list is usually "nothing NEW", not "nothing found": say what
+    // the filters removed and how to see it.
+    const h = gmailSearch.hidden || {};
+    const tips = [];
+    if (h.in_app)
+      tips.push(`${h.in_app} already in the app — tick “Show already in app” to see ${h.in_app === 1 ? "it" : "them"}.`);
+    if (h.not_receipt)
+      tips.push(`${h.not_receipt} that ${h.not_receipt === 1 ? "is not a receipt" : "are not receipts"} — tick “Show non-receipts”.`);
+    host.innerHTML = `<div class="status-msg">${tips.length ? "No new receipts." : "No matching emails in this period."}${tips.map((t) => `<br>${escHtml(t)}`).join("")}</div>`;
     actions.style.display = "none";
     return;
   }
@@ -5558,6 +5567,7 @@ async function runGmailSearch(query) {
     const res = await api("GET", `/api/gmail/search?${qs}`);
     if (seq !== gmailSearch.seq) return;
     gmailSearch.messages = res.messages || [];
+    gmailSearch.hidden = res.hidden || {};
     _gmailRenderResults();
     status.textContent = `${gmailSearch.messages.length} email(s)${_gmailHiddenNote(res.hidden)} · ${res.query}`;
     status.className = "status-msg";
@@ -5583,6 +5593,7 @@ async function runGmailVendorCheck() {
     const res = await api("GET", `/api/gmail/vendors/check?${new URLSearchParams(_gmailParams())}`);
     if (seq !== gmailSearch.seq) return;
     gmailSearch.messages = res.messages || [];
+    gmailSearch.hidden = res.hidden || {};
     _gmailRenderResults();
     const errs = (res.errors || []).length ? ` · failed: ${res.errors.join(" · ")}` : "";
     status.textContent = `${gmailSearch.messages.length} new receipt e-mail(s) across ${res.vendors} vendor(s)${_gmailHiddenNote(res.hidden)}${errs}`;

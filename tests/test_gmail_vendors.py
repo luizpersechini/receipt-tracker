@@ -110,9 +110,11 @@ def test_check_vendors_runs_each_query_dedupes_and_tags(env):
         ]
     )
     out = gs.check_vendors(days=30, service=svc)
-    assert out["vendors"] == 2 and len(svc.queries) == 2
-    assert all("newer_than:30d" in q and "-label:" in q for q in svc.queries)
-    assert 'from:"Anthropic, PBC"' in svc.queries[0]
+    # per vendor: the search itself, then a count of what is already imported
+    searches = [q for q in svc.queries if "-label:" in q]
+    assert out["vendors"] == 2 and len(searches) == 2 and len(svc.queries) == 4
+    assert all("newer_than:30d" in q for q in svc.queries)
+    assert 'from:"Anthropic, PBC"' in searches[0]
     # the fake returns every message for every query: each appears once,
     # tagged with the first vendor that found it; the newsletter is hidden
     assert [(m["id"], m["vendor"]) for m in out["messages"]] == [("a", "Anthropic")]
@@ -120,7 +122,15 @@ def test_check_vendors_runs_each_query_dedupes_and_tags(env):
 
 
 def test_learn_from_mailbox_seeds_without_counting(env):
-    svc = FakeGmail([_msg("a", sender=ANTHROPIC), _msg("b", sender=ANTHROPIC), _msg("c", sender="Mercado Livre <info@mercadolivre.com>")])
+    svc = FakeGmail(
+        [
+            _msg("a", sender=ANTHROPIC, labels=["L1"]),
+            _msg("b", sender=ANTHROPIC, labels=["L1"]),
+            _msg("c", sender="Mercado Livre <info@mercadolivre.com>", labels=["L1"]),
+            _msg("d", sender="Never Imported <x@y.com>"),  # no label → not learned
+        ],
+        labels=[{"id": "L1", "name": settings.gmail_processed_label}],
+    )
     out = gs.learn_vendors_from_mailbox(service=svc)
     assert out["scanned"] == 3
     assert f"label:{settings.gmail_processed_label} -from:uber.com" in svc.queries[0]
@@ -153,3 +163,19 @@ def test_vendor_endpoints(env, monkeypatch):
     assert c.delete(f"/api/gmail/vendors/{vid}").status_code == 200
     assert c.delete(f"/api/gmail/vendors/{vid}").status_code == 404
     assert json.loads((settings.data_dir / "gmail_vendors.json").read_text()) == []
+
+
+def test_check_vendors_counts_imported_once_across_vendors(env):
+    gv.add("Anthropic", 'from:"Anthropic, PBC"')
+    gv.add("Anthropic again", "from:invoice+statements@mail.anthropic.com")
+    lbl = {"id": "L1", "name": settings.gmail_processed_label}
+    svc = FakeGmail(
+        [
+            _msg("i1", subject="Your receipt #1", atts=[("Receipt-1.pdf", "application/pdf")], labels=["L1"]),
+            _msg("i2", subject="Your receipt #2", atts=[("Receipt-2.pdf", "application/pdf")], labels=["L1"]),
+        ],
+        labels=[lbl],
+    )
+    out = gs.check_vendors(service=svc)
+    # both saved queries match the same two imported e-mails: counted once each
+    assert out["messages"] == [] and out["hidden"] == {"in_app": 2, "not_receipt": 0}

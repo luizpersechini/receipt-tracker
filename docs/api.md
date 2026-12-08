@@ -655,7 +655,11 @@ PDF/JPEG/PNG/HEIC/WebP attachments are listed. 400 when Gmail isn't
 connected, 502 on a Gmail API error.
 
 Two filters run after the Gmail query, and `hidden` counts what each
-removed:
+removed. `hidden.in_app` also includes the e-mails this app imported itself:
+those are excluded inside the Gmail query by their label, so they are counted
+with a separate ids-only query. A search whose receipts are all imported
+therefore returns no messages and `in_app: N`, which the UI words as "No new
+receipts. N already in the app".
 
 - **Already in the app** (`existing_receipt`, shown only with
   `include_imported`). Checked against the receipts table, not the Gmail

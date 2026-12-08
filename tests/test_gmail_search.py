@@ -3,6 +3,7 @@ touches the network, and the default Uber sync is untouched."""
 
 import base64
 import json
+import re
 
 import pytest
 from PIL import Image
@@ -56,7 +57,14 @@ class FakeGmail:
         if q is None:
             return _Exec({"labels": self.labels_})
         self.queries.append(q)
-        return _Exec({"messages": [{"id": i} for i in self.msgs][:maxResults]})
+        # Honour `label:NAME` / `-label:NAME` like Gmail does; every other
+        # part of the query is ignored (all messages match).
+        ids = list(self.msgs)
+        for neg, name in re.findall(r"(-?)label:(\S+)", q):
+            lid = next((x["id"] for x in self.labels_ if x["name"] == name), None)
+            has = lambda i: lid is not None and lid in (self.msgs[i].get("labelIds") or [])  # noqa: E731
+            ids = [i for i in ids if has(i) != bool(neg)]
+        return _Exec({"messages": [{"id": i} for i in ids][:maxResults]})
 
     def create(self, userId=None, body=None):
         lbl = {"id": "Label_new", "name": body["name"]}
@@ -122,7 +130,7 @@ def test_search_lists_attachments_and_imported_flag(env, monkeypatch):
         ],
         labels=[{"id": "L1", "name": settings.gmail_processed_label}],
     )
-    out = gs.search("receipt", 10, show_all=True, service=svc)
+    out = gs.search("receipt", 10, show_all=True, include_imported=True, service=svc)
     assert "-category:promotions" in svc.queries[0]
     assert "newer_than:60d" in svc.queries[0]
     a, b = out["messages"]
@@ -556,3 +564,40 @@ def test_finder_flags_candidates_already_in_app(env):
     svc = FakeGmail([_msg("m1", subject="Your receipt from Anthropic", atts=[("Receipt-1111-2222-3333.pdf", "application/pdf")])])
     res = gs.find_for_transactions({"transactions": [_txn("ANTHROPIC", 550.0)]}, [0], service=svc)
     assert res[0]["candidates"][0]["existing_receipt"]["receipt_id"] == 1
+
+
+def test_hidden_count_includes_emails_this_app_already_imported(env):
+    # Labelled e-mails are excluded inside the Gmail query, so the content
+    # check never sees them — they must still be counted as "in the app",
+    # or a vendor whose receipts are all imported reads as a bare "0".
+    lbl = {"id": "L1", "name": settings.gmail_processed_label}
+    mails = [
+        _msg("i1", subject="Your receipt #1", atts=[("Receipt-1.pdf", "application/pdf")], labels=["L1"]),
+        _msg("i2", subject="Your receipt #2", atts=[("Receipt-2.pdf", "application/pdf")], labels=["L1"]),
+    ]
+    svc = FakeGmail(mails, labels=[lbl])
+    out = gs.search("anthropic", 10, service=svc)
+    assert out["messages"] == [] and out["hidden"] == {"in_app": 2, "not_receipt": 0}
+    assert any(q.endswith(f"label:{settings.gmail_processed_label}") and "-label:" not in q for q in svc.queries)
+    # asking to see them lists them and hides nothing
+    out = gs.search("anthropic", 10, include_imported=True, service=FakeGmail(mails, labels=[lbl]))
+    assert [m["id"] for m in out["messages"]] == ["i1", "i2"] and out["hidden"]["in_app"] == 0
+
+    # one new + one imported → 1 shown, 1 hidden
+    mixed = mails[:1] + [_msg("n1", subject="Your receipt #9", atts=[("Receipt-9.pdf", "application/pdf")])]
+    out = gs.search("anthropic", 10, service=FakeGmail(mixed, labels=[lbl]))
+    assert [m["id"] for m in out["messages"]] == ["n1"] and out["hidden"]["in_app"] == 1
+
+
+def test_imported_count_failure_does_not_break_the_search(env, monkeypatch):
+    svc = FakeGmail([_msg("n1", atts=[("Receipt-9.pdf", "application/pdf")])])
+    real = gs.gmail_ingest.list_message_ids
+
+    def flaky(service, query, n):
+        if " label:" in query:
+            raise RuntimeError("quota")
+        return real(service, query, n)
+
+    monkeypatch.setattr(gs.gmail_ingest, "list_message_ids", flaky)
+    out = gs.search("x", 10, service=svc)
+    assert [m["id"] for m in out["messages"]] == ["n1"] and out["hidden"]["in_app"] == 0
