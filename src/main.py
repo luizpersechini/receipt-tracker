@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import ensure_dirs, settings
 from .db.database import init_db
 from .routers import (
+    aliases,
     fx,
     gmail,
     matches,
@@ -88,6 +89,7 @@ app.include_router(statements.router)
 app.include_router(uber.router)
 app.include_router(gmail.router)
 app.include_router(matches.router)
+app.include_router(aliases.router)
 app.include_router(fx.router)
 app.include_router(reports.router)
 app.include_router(watch.router)

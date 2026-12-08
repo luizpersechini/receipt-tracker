@@ -762,9 +762,11 @@ def import_and_match(
         )
         db.update_receipt_match_status(rid, "matched")
         # A parcela's receipt also covers the purchase's other open parcelas.
-        from . import statement_installments
+        from . import statement_installments, vendor_aliases
 
         statement_installments.apply_carry_over()
+        # A squashed descriptor takes the receipt's vendor as its name.
+        vendor_aliases.learn_current()
     return {
         **result,
         "statement_id": statement_id,

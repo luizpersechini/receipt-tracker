@@ -17,6 +17,7 @@ from ..services import (
     statement_installments,
     statement_labels,
     statement_notes,
+    vendor_aliases,
 )
 from ..services.expense_report_pdf import _joined_cost_centers, effective_detalhe
 from ..services.matching_engine import match_receipts_to_statements
@@ -81,11 +82,13 @@ async def run_match():
                 await asyncio.to_thread(db.update_receipt_match_status, receipt["id"], "pending")
 
         eligible_receipts = [r for r in receipts if r["id"] not in manual_receipt_ids]
+        aliases = await asyncio.to_thread(vendor_aliases.get_map)
         result = await asyncio.to_thread(
             match_receipts_to_statements,
             eligible_receipts,
             statements,
             manual_locked_txns,
+            aliases,
         )
 
         for match in result["matches"]:
@@ -109,11 +112,14 @@ async def run_match():
         # One receipt serves every parcela of an installment purchase: give
         # the still-open sibling lines the receipt their purchase already has.
         carried = await _carry_installments()
+        # Squashed descriptors take their matched receipt's vendor as a name.
+        named = await asyncio.to_thread(vendor_aliases.learn_current)
 
         return JSONResponse(
             {
                 "success": True,
                 "installments_carried": len(carried),
+                "aliases_learned": len(named),
                 "matches": result["matches"],
                 "unmatched_receipts": [
                     {
@@ -194,6 +200,7 @@ async def get_statement_transactions(statement_id: int):
     cat_overrides = await asyncio.to_thread(statement_categories.get_categories, statement_id)
     label_overrides = await asyncio.to_thread(statement_labels.get_labels, statement_id)
     cc_overrides = await asyncio.to_thread(statement_costcenters.get_cost_centers, statement_id)
+    aliases = await asyncio.to_thread(vendor_aliases.get_map)
     # Charge ↔ estorno pairs net to zero and need no receipt. A refund can
     # post on a later bill, so pair across every statement.
     all_statements = await asyncio.to_thread(db.get_all_statements)
@@ -268,10 +275,21 @@ async def get_statement_transactions(statement_id: int):
         else:
             cost_center = cc_overrides.get(i, "")
             cost_center_locked = False
+        alias = vendor_aliases.alias_for(t.get("description"), aliases)
+        is_credit = bool(raw.get("credit")) or _is_negative(t.get("amount"))
         meta = {
             "index": i,
             "date": t.get("date"),
             "description": t.get("description"),
+            # Readable name for a truncated descriptor (data/vendor_aliases.json),
+            # shared by every line with the same descriptor. `needs_alias`
+            # flags an open charge whose descriptor is cut and still unnamed.
+            "alias": alias,
+            "needs_alias": not alias
+            and not ms
+            and not is_credit
+            and (statement_id, i) not in cancelled
+            and vendor_aliases.looks_truncated(t.get("description")),
             "amount": t.get("amount"),
             # Estorno/refund rows: negative amount, no receipt expected. The
             # board styles them and leaves them out of the open-item counts.
@@ -470,6 +488,7 @@ async def create_manual_match(body: ManualMatchRequest):
     await asyncio.to_thread(db.update_receipt_match_status, body.receipt_id, "matched")
     # If this line is a parcela, its open siblings take the same receipt.
     carried = await _carry_installments()
+    await asyncio.to_thread(vendor_aliases.learn_current)
     return JSONResponse(
         {"id": match_id, "kind": "manual", "score": None, "installments_carried": len(carried)}
     )
@@ -486,6 +505,11 @@ async def delete_match(match_id: int):
     for copy_id in await asyncio.to_thread(statement_installments.carried_copies, match):
         await asyncio.to_thread(db.delete_match_by_id, copy_id)
     await asyncio.to_thread(db.delete_match_by_id, match_id)
+    # An alias this pairing taught goes with it; other matches on the same
+    # descriptor may teach it again.
+    statements = await asyncio.to_thread(db.get_all_statements)
+    if await asyncio.to_thread(vendor_aliases.forget_learned, statements, match):
+        await asyncio.to_thread(vendor_aliases.learn_current)
     # Flip the receipt — only if it has no other matches across statements.
     receipt_id = match["receipt_id"]
     remaining = await asyncio.to_thread(db.get_all_matches)

@@ -54,6 +54,7 @@ src/
     receipts.py            upload / list / edit / OCR retry / backfills
     statements.py          upload / list / delete / reparse
     matches.py             auto-match + manual pair + reconcile board API
+    aliases.py             vendor aliases for truncated descriptors
     watch.py               folder scan trigger + status
     gmail.py / uber.py     optional ingestion sources
     reports.py / fx.py     exports + currency rates
@@ -83,6 +84,7 @@ src/
     report_generator.py    openpyxl expense-report generator
     expense_report_pdf.py  statement + reimbursement Prestação de Contas PDFs
     statement_installments.py  parcelas of one purchase share its receipt
+    vendor_aliases.py      readable names for truncated statement descriptors
     expense_report_xlsx.py editable front-page table as .xlsx
     receipt_pdf.py         single-receipt PDF rendering
     report_profile.py      global report front-page fields (JSON)

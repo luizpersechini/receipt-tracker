@@ -179,6 +179,34 @@ There is one receipt for the purchase, so it serves all of them.
 Logic in `services/statement_installments.py`; computed on read, with the
 carried rows stored as `match_kind="installment"`.
 
+### Vendor aliases (names for truncated descriptors)
+
+The bill cuts merchant names: `FELEMPREEND-CTTOSC`, `HILTON GARDE-CT N
+REBO` (the issuer overlays `-CT` after the 12th character). An alias gives
+such a descriptor a readable name once. It belongs to the descriptor, not
+to one line, so every line with the same descriptor shows it, on this and
+on later bills. Spacing, case and an `NN/MM` suffix are ignored when
+comparing descriptors.
+
+- **Learned.** When a line with a cut or run-together descriptor is
+  matched to a receipt, the receipt's vendor name becomes its alias. This
+  happens on Auto-match (for every existing match), on a manual match and
+  on a Gmail import. Generic descriptors (`MP *CLIENTES`) are not learned:
+  they stand for many merchants. Unlinking the match that taught an alias
+  forgets it.
+- **Asked.** An open line whose descriptor is cut and has no alias shows a
+  "Who is this?" field with a **Search** link (web search for the
+  descriptor, new tab). The amber strip above the list counts those
+  descriptors and can show only them.
+- **Typed.** The pencil on any charge opens the same field. A typed name
+  is locked: learning never replaces it. Saving it blank removes the alias.
+
+The card shows the alias as its title and the printed descriptor in small
+type under it. Auto-match scores a receipt's vendor against the alias as
+well as the descriptor, but only when the amount fits too. The report is
+unchanged. Stored in `data/vendor_aliases.json`
+(`services/vendor_aliases.py`); with no file nothing changes.
+
 ### 3. Pre-existing
 
 Matches created before the drag-drop board landed still show up — a

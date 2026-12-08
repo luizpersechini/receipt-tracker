@@ -1472,6 +1472,8 @@ const Reconcile = (() => {
     initialized: false,
     autoMatchRunning: false,
     editingNote: null, // transaction index whose justification is being edited
+    editingAlias: null, // transaction index whose vendor alias is being edited
+    onlyNeedsAlias: false, // show only lines whose descriptor needs a name
   };
 
   function _loadFilter(key) {
@@ -1828,6 +1830,7 @@ const Reconcile = (() => {
       const q = f.q.toLowerCase();
       if (
         !(t.description || "").toLowerCase().includes(q) &&
+        !(t.alias || "").toLowerCase().includes(q) &&
         !(t.city || "").toLowerCase().includes(q)
       )
         return false;
@@ -1858,8 +1861,36 @@ const Reconcile = (() => {
     return true;
   }
 
+  // Open charges whose descriptor was cut by the issuer and is still unnamed, counted
+  // once per descriptor. The banner offers to show only those cards; each
+  // carries its own name field.
+  function _renderAliasBanner() {
+    const el = $("reconAliasBanner");
+    if (!el) return;
+    const keys = new Set(
+      reconState.txns
+        .filter((t) => t.needs_alias)
+        .map((t) => _aliasSearchWords(t).replace(/\s+/g, "").toUpperCase()),
+    );
+    if (!keys.size) {
+      reconState.onlyNeedsAlias = false;
+      el.hidden = true;
+      el.innerHTML = "";
+      return;
+    }
+    el.hidden = false;
+    el.innerHTML = `
+      <span><strong>${keys.size}</strong> truncated vendor name${keys.size === 1 ? "" : "s"} need${keys.size === 1 ? "s" : ""} a name</span>
+      <button class="btn btn-ghost btn-sm" id="reconAliasOnlyBtn">${reconState.onlyNeedsAlias ? "Show all" : "Show them"}</button>`;
+    $("reconAliasOnlyBtn").addEventListener("click", () => {
+      reconState.onlyNeedsAlias = !reconState.onlyNeedsAlias;
+      _renderTxnList();
+    });
+  }
+
   function _renderTxnList() {
     const host = $("reconTxnList");
+    _renderAliasBanner();
     // Two-stage filter: drop matched rows when the toggle is off (lets the
     // user focus on what still needs pairing), then apply the per-pane
     // search / date / amount filters.
@@ -1872,6 +1903,7 @@ const Reconcile = (() => {
           ? true
           : _txnMatches(t).length === 0 && !t.settled,
       )
+      .filter((t) => !reconState.onlyNeedsAlias || t.needs_alias)
       .filter((t) => _matchesTxnFilter(t, reconState.txnFilter));
     if (!reconState.txns.length) {
       host.innerHTML = `
@@ -1966,7 +1998,14 @@ const Reconcile = (() => {
       <div class="${cls}" data-index="${t.index}" draggable="false">
         <div class="recon-txn-top">
           <span class="recon-date">${_fmt.date(t.date)}</span>
-          <span class="recon-desc" title="${_esc(t.description)}">${_esc(t.description)}</span>
+          <span class="recon-desc" title="${_esc(t.alias ? `${t.alias} · statement shows ${t.description}` : t.description)}">${
+            _esc(t.alias || t.description)
+          }</span>
+          ${
+            t.credit
+              ? ""
+              : `<button class="recon-alias-edit" data-index="${t.index}" title="${t.alias ? "Rename this vendor" : "Give this vendor a readable name"}" aria-label="Name this vendor"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>`
+          }
           <span class="recon-amount-stack">
             <span class="recon-amount">${headlineAmt}</span>
             ${subAmt}
@@ -1974,6 +2013,7 @@ const Reconcile = (() => {
         </div>
         <div class="recon-txn-bot">
           ${_renderCategoryControl(t, isMatched)}
+          ${t.alias ? `<span class="recon-raw" title="As printed on the statement">${_esc(t.description)}</span>` : ""}
           ${t.city ? `<span class="recon-city">${_esc(t.city)}</span>` : ""}
           ${isIntl ? `<span class="badge badge-accent recon-cur">${_esc(t.original_currency)}</span>` : ""}
           ${t.credit ? `<span class="badge badge-green" title="Crédito/estorno — não precisa de comprovante">Estorno</span>` : ""}
@@ -1981,11 +2021,37 @@ const Reconcile = (() => {
           ${cancelHtml}
           ${progressHtml}
         </div>
+        ${_renderAliasRow(t)}
         ${_renderFormFields(t)}
         ${ms.map(_renderMatchTag).join("")}
         ${isMatched || (cb && !t.credit) ? "" : _renderNoteArea(t)}
       </div>
     `;
+  }
+
+  // Vendor alias: a readable name for a truncated descriptor, shared by
+  // every statement line with the same descriptor. The field shows on its
+  // own for open lines that need a name, or after the pencil is clicked.
+  function _aliasSearchWords(t) {
+    return String(t.description || "")
+      .replace(/\s*\d{1,2}\s*\/\s*\d{1,2}\s*$/, "") // installment suffix
+      .replace(/-CT/g, " ") // issuer's cut mark
+      .replace(/[^0-9A-Za-zÀ-ÿ]+/g, " ")
+      .trim();
+  }
+
+  function _renderAliasRow(t) {
+    if (reconState.editingAlias !== t.index && !t.needs_alias) return "";
+    const q = [_aliasSearchWords(t), t.city || ""].join(" ").trim();
+    return `
+      <div class="recon-alias-row">
+        <input class="recon-alias-input" data-index="${t.index}" maxlength="80"
+          value="${_esc(t.alias || "")}" placeholder="Who is this? Type the vendor's name"
+          title="A readable name for this descriptor. It applies to every statement line with the same descriptor." />
+        <a class="recon-alias-search" target="_blank" rel="noopener noreferrer"
+          href="https://www.google.com/search?q=${encodeURIComponent(q)}"
+          title="Search the web for this descriptor">Search</a>
+      </div>`;
   }
 
   // Report form fields that print on every line of the front page:
@@ -2081,7 +2147,8 @@ const Reconcile = (() => {
   }
 
   function _gmailQueryForTxn(t) {
-    const words = (t.description || "")
+    // A named vendor searches by its readable name, not the cut descriptor.
+    const words = (t.alias || t.description || "")
       .split(/[^A-Za-zÀ-ÿ]+/)
       .filter((w) => w.length >= 3)
       .slice(0, 3);
@@ -2462,6 +2529,31 @@ const Reconcile = (() => {
         _saveCategory(+sel.dataset.index, sel.value),
       );
     });
+    // Vendor alias: pencil toggles the field; it saves on change/Enter.
+    document.querySelectorAll(".recon-alias-edit").forEach((el) => {
+      el.addEventListener("click", () => {
+        const i = +el.dataset.index;
+        reconState.editingAlias = reconState.editingAlias === i ? null : i;
+        _renderTxnList();
+        const inp = document.querySelector(
+          `.recon-alias-input[data-index="${i}"]`,
+        );
+        if (inp) inp.focus();
+      });
+    });
+    document.querySelectorAll(".recon-alias-input").forEach((inp) => {
+      inp.addEventListener("mousedown", (e) => e.stopPropagation());
+      inp.addEventListener("change", () =>
+        _saveAlias(+inp.dataset.index, inp.value),
+      );
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") inp.blur();
+        else if (e.key === "Escape") {
+          reconState.editingAlias = null;
+          _renderTxnList();
+        }
+      });
+    });
     // Detalhamento + Centro de Custo inline edits (save on change/blur).
     document.querySelectorAll(".recon-detalhe-input").forEach((inp) => {
       inp.addEventListener("mousedown", (e) => e.stopPropagation());
@@ -2488,6 +2580,24 @@ const Reconcile = (() => {
       );
     } catch (e) {
       _flash("err", `Couldn't save category: ${e.message}`);
+    }
+  }
+
+  async function _saveAlias(txnIndex, alias) {
+    const txn = reconState.txns.find((t) => t.index === txnIndex);
+    if (!txn) return;
+    const name = alias.trim();
+    reconState.editingAlias = null;
+    try {
+      await api("PUT", "/api/vendor-aliases", {
+        descriptor: txn.description,
+        alias: name,
+      });
+      // The name applies to every line with this descriptor: re-read them.
+      await reload();
+      _flash("ok", name ? `Named "${name}"` : "Name removed");
+    } catch (e) {
+      _flash("err", `Couldn't save the vendor name: ${e.message}`);
     }
   }
 

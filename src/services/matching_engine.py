@@ -4,13 +4,17 @@ import json
 from datetime import datetime
 from difflib import SequenceMatcher
 
-from . import statement_cancellations, statement_installments
+from . import statement_cancellations, statement_installments, vendor_aliases
+
+# Bookkeeping keys added to a transaction while matching; never persisted.
+_PRIVATE = ("_statement_id", "_txn_index", "_alias")
 
 
 def match_receipts_to_statements(
     receipts: list,
     statements: list,
     locked_txns: dict | None = None,
+    aliases: dict | None = None,
 ) -> dict:
     """
     Match receipts to statement transactions using fuzzy logic.
@@ -20,6 +24,11 @@ def match_receipts_to_statements(
     matching engine skips them so a manual pairing never gets clobbered by
     a subsequent auto-match run.
 
+    `aliases` maps a descriptor key (`vendor_aliases.key_for`) to a readable
+    vendor name. A line with an alias is scored on whichever of descriptor
+    and alias is closer to the receipt's vendor, provided the amount fits
+    as well. None/empty changes nothing.
+
     Returns:
       {
         matches: [...],
@@ -28,6 +37,7 @@ def match_receipts_to_statements(
       }
     """
     locked_txns = locked_txns or {}
+    aliases = aliases or {}
     # Charges netted by an exact estorno need no receipt — leave them out
     # of the pool so a same-vendor receipt isn't offered for a cancelled row.
     cancelled = statement_cancellations.find_cancellations(
@@ -60,6 +70,9 @@ def match_receipts_to_statements(
                     **txn,
                     "_statement_id": statement["id"],
                     "_txn_index": txn_index,
+                    "_alias": aliases.get(vendor_aliases.key_for(txn.get("description")))
+                    if aliases
+                    else None,
                 }
             )
 
@@ -118,7 +131,7 @@ def match_receipts_to_statements(
                 "transaction_amount": txn.get("amount"),
                 "match_score": round(total, 3),
                 "transaction_data": {
-                    k: v for k, v in txn.items() if k not in ("_statement_id", "_txn_index")
+                    k: v for k, v in txn.items() if k not in _PRIVATE
                 },
             }
         )
@@ -129,7 +142,7 @@ def match_receipts_to_statements(
     unmatched_transactions = [
         {
             "transaction": {
-                k: v for k, v in txn.items() if k not in ("_statement_id", "_txn_index")
+                k: v for k, v in txn.items() if k not in _PRIVATE
             },
             "statement_id": txn["_statement_id"],
         }
@@ -221,20 +234,27 @@ def _score_parts(meta: dict, txn: dict) -> tuple:
         date_score = 0.0
 
     vendor = (meta.get("vendor_name") or "").lower().strip()
-    desc = (txn.get("description") or "").lower().strip()
-
-    if vendor and desc:
-        if vendor in desc or desc in vendor:
-            vendor_score = 1.0
-        else:
-            vendor_tokens = set(vendor.split())
-            desc_tokens = set(desc.split())
-            overlap = vendor_tokens & desc_tokens
-            if overlap:
-                vendor_score = len(overlap) / max(len(vendor_tokens), len(desc_tokens))
-            else:
-                vendor_score = SequenceMatcher(None, vendor, desc).ratio() * 0.5
-    else:
-        vendor_score = 0.0
+    vendor_score = _vendor_fit(vendor, (txn.get("description") or "").lower().strip())
+    # The alias only speaks when the amount agrees too: a learned name can be
+    # generic ("SERVIÇO DE TAXI", a card processor), and vendor + date alone
+    # reaches the pairing gate.
+    alias = (txn.get("_alias") or "").lower().strip()
+    if alias and amount_score > 0:
+        vendor_score = max(vendor_score, _vendor_fit(vendor, alias))
 
     return amount_score, date_score, vendor_score
+
+
+def _vendor_fit(vendor: str, desc: str) -> float:
+    """How well a receipt's vendor name fits one name of the statement line
+    (its descriptor or its alias); both already lowercased."""
+    if not vendor or not desc:
+        return 0.0
+    if vendor in desc or desc in vendor:
+        return 1.0
+    vendor_tokens = set(vendor.split())
+    desc_tokens = set(desc.split())
+    overlap = vendor_tokens & desc_tokens
+    if overlap:
+        return len(overlap) / max(len(vendor_tokens), len(desc_tokens))
+    return SequenceMatcher(None, vendor, desc).ratio() * 0.5

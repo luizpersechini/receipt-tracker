@@ -109,6 +109,12 @@ $(date -v-7d +%Y-%m-%d)`.
   A receipt is 1:1 with a line EXCEPT across those parcelas; open siblings get
   carried matches (`match_kind="installment"`, derived: wiped and recomputed
   by Auto-match, removed when their source match is unlinked).
+- Vendor aliases: a readable name per statement descriptor
+  (`services/vendor_aliases.py`, `data/vendor_aliases.json`), keyed by the
+  descriptor with spacing/case/`NN/MM` stripped. `manual` aliases are locked;
+  `receipt` ones are learned from matched receipts, only for cut (`-CT`) or
+  run-together descriptors. Shown on the Reconcile card; the matching engine
+  uses an alias only when the amount fits too. Reports don't use it.
 - Conta Contábil: company-wide chart (`contas`) + kind → account map
   (`conta_por_tipo`) + default (`conta_contabil`) in `report_profile.json`;
   a report row resolves override (`data/statement_contas.json`, per statement

@@ -266,7 +266,10 @@ keeps them out of the open-item counts). `installment` is `"02/03"` when
 the row is one parcela of an installment purchase (descriptor ending in
 `NN/MM`), else `null`; a match with `kind: "installment"` was carried from
 a sibling parcela and names it in `carried_from` (`{statement_id,
-transaction_index, installment}`). `cancelled_by` is
+transaction_index, installment}`). `alias` is the readable vendor name
+saved for the row's descriptor (else `null`); `needs_alias` is true for an
+open charge whose descriptor was cut by the issuer and has no alias yet.
+`cancelled_by` is
 `{statement_id, index, date, statement_filename}` for the other side of
 an exact charge ↔ estorno pair (same description and amount within 60
 days, any statement), else `null`; `settled` is true when the row needs
@@ -393,8 +396,14 @@ wiped before the run and recomputed after it, so every open parcela of a
 purchase that has a receipt gets that receipt. The amount check also
 accepts a receipt total equal to the installment amount × the count.
 
+Vendor aliases: a line with an alias is scored on the closer of its
+descriptor and its alias, when the amount fits as well. After the run
+every cut or run-together descriptor that has a matched receipt and no
+alias takes that receipt's vendor name (`aliases_learned`).
+
 Response: `{success, matches, unmatched_receipts,
-unmatched_transactions, total_matched, installments_carried, ...}`.
+unmatched_transactions, total_matched, installments_carried,
+aliases_learned, ...}`.
 
 ### `GET /api/matches`
 
@@ -422,7 +431,27 @@ installment purchase; matching one carries it to the open siblings
 Remove a match (auto, manual or installment). Returns 204 with an empty
 body. The linked receipt goes back to `pending` if no other matches
 reference it. Removing a real match also removes the installment copies
-carried from it.
+carried from it, and the vendor alias it taught (typed aliases stay).
+
+### `GET /api/vendor-aliases`
+
+`{aliases: [{key, descriptor, alias, source, locked}]}`. `source` is
+`manual` (typed, `locked: true`) or `receipt` (learned from a match).
+
+### `PUT /api/vendor-aliases`
+
+```json
+{ "descriptor": "FELEMPREEND-CTTOSC", "alias": "FEL Empreendimentos" }
+```
+
+Names a descriptor for every statement line that carries it (spacing,
+case and an `NN/MM` suffix are ignored). The alias is saved as `manual`.
+A blank alias removes it. 422 when the descriptor is empty or the alias is
+longer than 80 characters. Returns `{success, key, alias}`.
+
+### `DELETE /api/vendor-aliases?descriptor=`
+
+Removes the alias of that descriptor. Returns `{success}`.
 
 ## Folder scan
 
