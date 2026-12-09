@@ -35,6 +35,8 @@ DESCRIPTOR = "METALPRICEAPI"  # in the descriptor with spacing and symbols remov
 # a day or two later.
 DATE_SLACK_DAYS = 3
 PDF_HOSTS = ("pay.stripe.com",)
+# The invoice link redirects to where Stripe keeps the file.
+FILE_HOSTS = re.compile(r"^(pay|files)\.stripe\.com$|^stripe-upload-api\.s3\.[a-z0-9-]+\.amazonaws\.com$")
 MAX_PDF_BYTES = 5 * 1024 * 1024
 TIMEOUT = 20
 
@@ -179,9 +181,11 @@ def _is_pdf_url(url: str) -> bool:
 
 def _download(session, url: str) -> tuple[str, bytes]:
     """(file name, bytes) of one invoice PDF, refused unless it is a PDF of a
-    sane size from the expected host."""
+    sane size served by Stripe (the link itself, or its file store after
+    the redirect)."""
     resp = session.get(url, timeout=TIMEOUT, stream=True)
-    if resp.status_code != 200 or not _is_pdf_url(resp.url):
+    end = urlparse(resp.url)
+    if resp.status_code != 200 or end.scheme != "https" or not FILE_HOSTS.match(end.hostname or ""):
         raise PortalError(f"{VENDOR}: an invoice link did not open")
     data = b""
     for chunk in resp.iter_content(64 * 1024):

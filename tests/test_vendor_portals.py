@@ -41,6 +41,7 @@ class FakeSite:
         self.invoices, self.password = invoices, password
         self.pdfs = pdfs or {}
         self.calls, self.posted, self.signed_in = [], None, False
+        self.file_url = "https://stripe-upload-api.s3.us-west-1.amazonaws.com/file-api/prod/abc"
 
     def get(self, url, timeout=None, stream=False):
         self.calls.append(("GET", url))
@@ -52,7 +53,8 @@ class FakeSite:
             return Resp(url, _invoice_page(self.invoices))
         if url in self.pdfs:
             name, data = self.pdfs[url]
-            return Resp(url, content=data, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+            # as the real link does, it ends on Stripe's file store
+            return Resp(self.file_url, content=data, headers={"Content-Disposition": f'attachment; filename="{name}"; filename*=UTF-8\'\'{name}'})
         return Resp(url, status=404)
 
     def post(self, url, data=None, timeout=None):
@@ -153,6 +155,11 @@ def test_refuses_what_is_not_a_pdf_from_the_invoice_host(env, monkeypatch):
     db.save_statement("f.pdf", "f.pdf", [_txn("METALPRICEAPI.COM", 73.26, "2026-11-17")])
     out = vp.fetch_missing()
     assert "not a PDF" in out["error"] and db.get_all_receipts() == []
+    # a link that redirects away from Stripe is refused, PDF or not
+    site.pdfs[PDF_NOV] = ("Invoice.pdf", b"%PDF-1.4 nov")
+    site.file_url = "https://files.example.com/invoice.pdf"
+    out = vp.fetch_missing()
+    assert "did not open" in out["error"] and db.get_all_receipts() == []
     # a link to any other host is not an invoice link at all
     site.invoices = [("Nov 17, 2026", "Paid", "https://evil.example/invoice.pdf")]
     assert vp.fetch_missing()["fetched"] == [] and ("GET", "https://evil.example/invoice.pdf") not in site.calls
