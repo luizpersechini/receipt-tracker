@@ -453,6 +453,26 @@ longer than 80 characters. Returns `{success, key, alias}`.
 
 Removes the alias of that descriptor. Returns `{success}`.
 
+## Receipt requests
+
+### `GET /api/receipt-requests[?statement_id=]`
+
+Per rule in `data/receipt_requests.json` with open lines:
+`{requests: [{rule_id, label, to_name, lines: [{statement_id, index, date,
+amount, description, requested_on}], email, reminder}]}`. `email` is
+`{to, subject, body, url}` for the lines not asked yet (null when all were);
+`reminder` is the same for every open line, once some were asked.
+
+### `POST /api/receipt-requests/sent`
+
+Body `{lines: [{statement_id, index}]}`. Marks them as asked today. Returns
+`{success, marked}`; 422 on an empty or malformed list.
+
+`POST /api/upload/statement` also returns `receipt_requests`:
+`[{statement_id, label, to_name, count, dates}]` for the new statement.
+`POST /api/match` returns `portal`: `{vendor, configured, fetched: [{date,
+file, receipt_ids}], skipped, error}` from the vendor-site download.
+
 ## Folder scan
 
 ### `GET /api/watch-folder/status`

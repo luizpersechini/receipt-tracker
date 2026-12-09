@@ -345,6 +345,54 @@ receipts (both can be shown with a checkbox), and keeps a list of saved
 vendors: one click searches a vendor, **Check all vendors** sweeps them all
 for new receipts.
 
+## Invoices from a vendor's website
+
+MetalpriceAPI charges the card every month and e-mails nothing; the invoice
+is a PDF on its billing page. With `METALPRICEAPI_EMAIL` and
+`METALPRICEAPI_PASSWORD` in `.env`, **Auto-match** first signs in, reads the
+invoice list and downloads the paid invoices dated within 3 days of an open
+`METALPRICEAPI` line. Each PDF is OCR'd like a Gmail attachment (vendor name
+fixed to MetalpriceAPI) and takes part in that same match run.
+
+- Nothing is requested without both settings, or while no such line is open.
+- An invoice is downloaded once: `data/vendor_portals.json` records which
+  invoice date became which receipt.
+- Only `https://pay.stripe.com` links that return a real PDF under 5 MB are
+  accepted.
+- A refused sign-in or a changed page is shown next to the Auto-match
+  result and changes nothing.
+
+Code: `services/vendor_portals.py`.
+
+## Asking someone else for receipts
+
+Some receipts never reach the cardholder: a driver paid by card hands his to
+the office. A rule in `data/receipt_requests.json` names those lines and
+whom to ask:
+
+```json
+{"rules": [{"id": "driver", "pattern": "*CLIENTES", "label": "João",
+            "to": "someone@example.com", "to_name": "Ana",
+            "signature": "Zé", "via": "outlook"}]}
+```
+
+`pattern` is compared with the descriptor after spacing and symbols are
+removed (`*` and `?` are wildcards), so `*CLIENTES` covers `EC*CLIENTES`,
+`MP *CLIENTES` and `MERCADOLIVRE*CLIENTES`.
+
+- On statement upload the status line says how many such lines the
+  statement has and their dates.
+- Reconcile shows a banner counting the open ones across all open
+  statements: **Ask Ana** opens the written request (Portuguese, one
+  line per payment with date and amount) in Outlook on the web, ready to
+  send. `"via": "mailto"` opens the default mail app instead.
+- The app sends nothing itself. Opening the request marks those lines as
+  asked (`requested` in the same file); the banner then reads "Asked … on"
+  with **Ask again**, which lists every line still open.
+- A line leaves the list when it gets a receipt.
+
+No file, no rules: nothing is shown. Code: `services/receipt_requests.py`.
+
 ## Justifying open items (no receipt)
 
 When a transaction has no receipt and you can't match one — you lost it,

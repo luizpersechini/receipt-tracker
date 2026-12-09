@@ -85,6 +85,8 @@ src/
     expense_report_pdf.py  statement + reimbursement Prestação de Contas PDFs
     statement_installments.py  parcelas of one purchase share its receipt
     vendor_aliases.py      readable names for truncated statement descriptors
+    vendor_portals.py      invoices downloaded from a vendor's website (MetalpriceAPI)
+    receipt_requests.py    lines whose receipt someone else holds: count + written request
     expense_report_xlsx.py editable front-page table as .xlsx
     receipt_pdf.py         single-receipt PDF rendering
     report_profile.py      global report front-page fields (JSON)

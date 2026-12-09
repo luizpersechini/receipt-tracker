@@ -97,8 +97,8 @@ $(date -v-7d +%Y-%m-%d)`.
   `docs/typesafe-categorization-diagnostics.md`.
 - Local/offline by default — no external API calls unless you opt into
   `STRUCTURE_BACKEND=anthropic`, `CATEGORY_BACKEND=typesafe`,
-  `SEGMENT_BACKEND=typesafe` or `GMAIL_FILTER_BACKEND=typesafe` (FX rates +
-  Gmail also optional)
+  `SEGMENT_BACKEND=typesafe` or `GMAIL_FILTER_BACKEND=typesafe` (FX rates,
+  Gmail and the MetalpriceAPI portal also optional)
 - Gmail receipt finder (`gmail_search.find_for_transactions`, Reconcile
   "Find receipts in Gmail"): per open line, one search by merchant words
   (noise dropped, leading parts of run-together words, alias first) and one
@@ -116,6 +116,16 @@ $(date -v-7d +%Y-%m-%d)`.
   A receipt is 1:1 with a line EXCEPT across those parcelas; open siblings get
   carried matches (`match_kind="installment"`, derived: wiped and recomputed
   by Auto-match, removed when their source match is unlinked).
+- Vendor portals (`services/vendor_portals.py`): MetalpriceAPI e-mails no
+  invoice, so Auto-match signs in to its site and downloads the invoices
+  open `METALPRICEAPI` lines wait for. Off unless `METALPRICEAPI_EMAIL` and
+  `METALPRICEAPI_PASSWORD` are set; ledger in `data/vendor_portals.json`;
+  tests stub the single `_session` seam.
+- Receipt requests (`services/receipt_requests.py`): rules in
+  `data/receipt_requests.json` (descriptor pattern → whom to ask) drive a
+  Reconcile banner that opens a written request in Outlook web or `mailto:`.
+  The app never sends mail; names and addresses stay in `data/`, never in
+  code or tests (the repo is public).
 - Vendor aliases: a readable name per statement descriptor
   (`services/vendor_aliases.py`, `data/vendor_aliases.json`), keyed by the
   descriptor with spacing/case/`NN/MM` stripped. `manual` aliases are locked;

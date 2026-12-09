@@ -4216,3 +4216,19 @@ tr.stmt-archived:hover {
 .recon-alias-banner[hidden] {
   display: none;
 }
+.recon-request-banner {
+  font-size: 12px;
+  color: var(--amber);
+  background: var(--amber-bg);
+  border-bottom: 1px solid var(--amber-border);
+}
+.recon-request-banner[hidden] {
+  display: none;
+}
+.recon-request-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+}
