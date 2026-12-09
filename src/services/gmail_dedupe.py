@@ -29,6 +29,10 @@ from typing import Optional
 from ..db import database as db
 
 EMAIL_DATE_WINDOW_DAYS = 3
+# Reasons that identify the very same document. The other two ("same amount,
+# date and vendor", "same vendor, total and date") are a guess that two
+# separate purchases can also satisfy: parking at R$20 on consecutive days.
+CERTAIN_REASONS = frozenset({"same e-mail", "same file name", "same reference number"})
 RECEIPT_DATE_WINDOW_DAYS = 1
 
 _NORM = re.compile(r"[^a-z0-9]+")
@@ -142,6 +146,7 @@ class ReceiptIndex:
             "currency": row["currency"] or None,
             "match_status": row["match_status"],
             "reason": reason,
+            "certain": reason in CERTAIN_REASONS,
         }
 
     def find_for_email(self, summary: dict, amounts=()) -> Optional[dict]:

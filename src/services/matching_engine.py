@@ -92,7 +92,13 @@ def match_receipts_to_statements(
     for r_i, receipt in enumerate(receipts):
         meta = metas[r_i]
         for t_i, txn in enumerate(all_transactions):
-            amount_s, date_s, vendor_s = _score_parts(meta, txn)
+            amount_s, date_s, vendor_s, conflict = _score_detail(meta, txn)
+            if conflict:
+                # Both amounts are known, in one currency, and nowhere near
+                # each other. Exact date + vendor alone reaches the 0.5 gate
+                # and used to pin a receipt to another purchase at the same
+                # merchant that day (two rides, two lunches).
+                continue
             total = amount_s * 0.50 + date_s * 0.30 + vendor_s * 0.20
             # Gate: an exact amount alone scores 0.5 (plus fuzzy-vendor
             # noise) and used to clear the threshold — round amounts are
@@ -164,7 +170,15 @@ def _score(meta: dict, txn: dict) -> float:
 
 
 def _score_parts(meta: dict, txn: dict) -> tuple:
-    """Component scores (amount, date, vendor), weighted 50/30/20 by _score.
+    """Component scores (amount, date, vendor), weighted 50/30/20 by _score."""
+    return _score_detail(meta, txn)[:3]
+
+
+def _score_detail(meta: dict, txn: dict) -> tuple:
+    """(amount, date, vendor, amount_conflict). The first three are the
+    component scores; `amount_conflict` is True when both sides carry an
+    amount in the same currency and the amount score is still 0 — the pair
+    is then ruled out whatever the date and vendor say.
 
     Currency-aware amount comparison: an international transaction on the
     statement carries both the BRL bill amount AND the native amount (CAD,
@@ -207,11 +221,13 @@ def _score_parts(meta: dict, txn: dict) -> tuple:
             amount_score = max(amount_score, _amount_fit(float(txn_amount) * inst[2]))
     else:
         amount_score = 0.0
+    comparable = bool(receipt_amount and txn_amount)
     # Currency-mismatch penalty: if both sides declare a currency and they
     # disagree, we can't trust the amount score even if the numbers happen
     # to land close (rare but real — 31 BRL vs 31 CAD shouldn't pair).
     if receipt_currency and txn_currency and receipt_currency != txn_currency:
         amount_score *= 0.3
+        comparable = False  # different currencies: the numbers say nothing
 
     receipt_date = meta.get("date")
     txn_date = txn.get("date")
@@ -242,7 +258,7 @@ def _score_parts(meta: dict, txn: dict) -> tuple:
     if alias and amount_score > 0:
         vendor_score = max(vendor_score, _vendor_fit(vendor, alias))
 
-    return amount_score, date_score, vendor_score
+    return amount_score, date_score, vendor_score, comparable and amount_score == 0
 
 
 def _vendor_fit(vendor: str, desc: str) -> float:

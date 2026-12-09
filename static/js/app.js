@@ -3498,7 +3498,9 @@ function closeReportEditModal() {
 }
 
 async function openReportEditModal() {
-  const sid = Reconcile.state && Reconcile.state.statementId;
+  // The statement the report modal was opened for; the Reconcile selection is
+  // only a fallback (it may be another statement, or not loaded yet).
+  const sid = _reportSid ?? (Reconcile.state && Reconcile.state.statementId);
   if (sid == null) {
     alert("Pick a statement on the Reconcile tab first.");
     return;

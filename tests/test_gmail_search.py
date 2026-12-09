@@ -711,7 +711,7 @@ def test_import_drops_duplicate_found_after_ocr_and_force_overrides(env, monkeyp
     out = gs.import_message("m2", service=svc)
     assert out["receipts"] == [] and out["duplicate_of"]["reason"] == "same vendor, total and date"
     assert not list(settings.receipts_dir.glob("gmail_*"))  # the downloaded copy is removed
-    assert svc.modified  # still labelled
+    assert svc.modified == []  # a guess: not labelled, so the e-mail can still be found
 
     forced = gs.import_message("m2", service=svc, force=True)
     assert len(forced["receipts"]) == 1 and forced["duplicate_of"] is None
@@ -776,12 +776,10 @@ def test_imported_count_failure_does_not_break_the_search(env, monkeypatch):
     assert [m["id"] for m in out["messages"]] == ["n1"] and out["hidden"]["in_app"] == 0
 
 
-# ─── a "duplicate" that is a second, distinct purchase (known gaps) ──────────
-
-_HEURISTIC_DUP = (
-    "gmail_dedupe treats same vendor + amount within a few days as the same "
-    "receipt; the finder then refuses the second purchase and labels its e-mail"
-)
+# ─── a "duplicate" that is a second, distinct purchase ───────────────────────
+#
+# Same vendor + amount within a few days is a guess, not proof: it must not
+# hide the e-mail, and it must not block a second purchase from being imported.
 
 
 def _estapar(mid, internal_date):
@@ -794,7 +792,6 @@ def _estapar(mid, internal_date):
     )
 
 
-@pytest.mark.xfail(strict=True, reason=_HEURISTIC_DUP)
 def test_import_and_match_two_same_amount_purchases_get_two_receipts(env, monkeypatch):
     """Parking at R$20,00 on two consecutive days: two lines, two e-mails,
     two receipts. The second must not be refused as a duplicate of the first."""
@@ -825,7 +822,6 @@ def test_import_and_match_two_same_amount_purchases_get_two_receipts(env, monkey
     assert sorted(m["transaction_index"] for m in db.get_matches_for_statement(sid)) == [0, 1]
 
 
-@pytest.mark.xfail(strict=True, reason=_HEURISTIC_DUP)
 def test_heuristic_duplicate_is_not_labelled_processed(env, monkeypatch):
     """A duplicate judged only by vendor + amount + date is a guess. Labelling
     the e-mail hides it from the finder for good, so the guess can't be undone."""
@@ -835,3 +831,19 @@ def test_heuristic_duplicate_is_not_labelled_processed(env, monkeypatch):
     out = gs.import_message("m2", service=svc)
     assert out["duplicate_of"]["reason"] == "same amount, date and vendor"  # sanity: the heuristic rule fired
     assert svc.modified == []
+
+
+def test_guessed_duplicate_on_a_sibling_parcela_is_not_imported_again(env, monkeypatch):
+    """The receipt already proves parcela 01/02; the same e-mail offered for
+    02/02 is the same purchase, so nothing new is imported."""
+    db = env
+    txns = [_txn("ESTAPAR 01/02", 20.0), _txn("ESTAPAR 02/02", 20.0)]
+    sid = db.save_statement("s.pdf", "s.pdf", txns)
+    rid = db.save_receipt("photo.heic", "/x", {"vendor_name": "Estapar", "date": "2026-09-08", "total_amount": 20.0, "currency": "BRL"})
+    db.save_match(rid, sid, txns[0], None, match_kind="manual", transaction_index=0)
+    db.update_receipt_match_status(rid, "matched")
+    svc = FakeGmail([_estapar("m2", "1788918258000")])
+    monkeypatch.setattr(gs, "_ocr", lambda p: pytest.fail("the same purchase must not be imported again"))
+    out = gs.import_and_match(sid, 1, "m2", service=svc)
+    assert out["match_id"] is None and "already in the app as receipt #" in out["warning"]
+    assert len(db.get_all_receipts()) == 1

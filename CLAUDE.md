@@ -109,7 +109,10 @@ $(date -v-7d +%Y-%m-%d)`.
 - Gmail search (`services/gmail_search.py`): 60-day default window; hides
   e-mails already in the app by content (`services/gmail_dedupe.py`, checks
   the receipts table, not the Gmail label) and non-receipts; import has the
-  same duplicate guard (`force` overrides). Saved vendors live in
+  same duplicate guard (`force` overrides). A duplicate judged only by
+  vendor + amount + date is a guess: its e-mail is not labelled, and the
+  finder imports it anyway when that receipt already proves another purchase.
+  Saved vendors live in
   `data/gmail_vendors.json` (`services/gmail_vendors.py`), learned on import.
 - Installments: lines ending in `NN/MM` with the same descriptor stem,
   purchase date and count are one purchase (`services/statement_installments.py`).

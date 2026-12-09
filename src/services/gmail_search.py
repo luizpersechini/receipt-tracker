@@ -607,8 +607,10 @@ def import_message(
     Duplicate guard (skipped with `force`): an e-mail whose receipt is
     already in the app is not imported — before OCR when the e-mail itself
     gives it away, after OCR when vendor, total and date match a stored row.
-    The result then carries `duplicate_of` and no new rows; the e-mail is
-    still labelled so it stops showing up.
+    The result then carries `duplicate_of` and no new rows. The e-mail is
+    labelled only when the duplicate is certain (same e-mail, file name or
+    reference number); a vendor + amount + date hit is a guess, and labelling
+    would hide a second, separate purchase from the finder for good.
     """
     service = service or gmail_ingest.get_service()
     if service is None:
@@ -620,7 +622,8 @@ def import_message(
         summary = summarize(message, None)
         existing = index.find_for_email(summary, _amounts(summary, _body_text(message)))
         if existing:
-            _mark_processed(service, msg_id)
+            if existing.get("certain"):
+                _mark_processed(service, msg_id)
             return {
                 "message_id": msg_id,
                 "files": [],
@@ -683,7 +686,7 @@ def import_message(
             files.append(filename)
             saved.extend(rows)
 
-    if saved or dups:
+    if saved or any(d.get("certain") for d in dups):
         _mark_processed(service, msg_id)
     usable = [r for r in saved if not (r.get("metadata") or {}).get("error")]
     if usable:
@@ -1013,6 +1016,28 @@ def find_for_transactions(
     return out
 
 
+def _proves_another_purchase(receipt_id: int, statement_id: int, transaction_index: int) -> bool:
+    """True when the receipt is matched, and none of its matches is on this
+    line or on another parcela of the same installment purchase."""
+    existing = db.get_receipt_by_id(receipt_id)
+    if not existing or existing.get("match_status") != "matched":
+        return False
+    from . import statement_installments
+
+    line = (statement_id, transaction_index)
+    held = [
+        (m["statement_id"], m["transaction_index"])
+        for m in db.get_all_matches()
+        if m["receipt_id"] == receipt_id
+    ]
+    if not held:
+        return False
+    statements = db.get_all_statements()
+    return not any(
+        h == line or statement_installments.same_purchase(statements, h, line) for h in held
+    )
+
+
 def import_and_match(
     statement_id: int,
     transaction_index: int,
@@ -1027,7 +1052,10 @@ def import_and_match(
     stay unmatched on the board.
 
     When the receipt is already in the app nothing is imported: the existing
-    row is matched to the line instead, provided it is still unmatched."""
+    row is matched to the line instead, provided it is still unmatched. One
+    exception: when the duplicate is only a guess (vendor + amount + date) and
+    that receipt already proves a different purchase, this is a second
+    purchase and the e-mail is imported after all."""
     statement = db.get_statement_by_id(statement_id)
     if not statement:
         raise LookupError("Statement not found")
@@ -1035,12 +1063,20 @@ def import_and_match(
     if transaction_index < 0 or transaction_index >= len(txns):
         raise LookupError("transaction_index out of range")
     result = import_message(message_id, attachment_ids, service=service, force=force)
+    dup = result.get("duplicate_of")
+    if (
+        dup
+        and not result.get("receipts")
+        and not dup.get("certain")
+        and _proves_another_purchase(dup["receipt_id"], statement_id, transaction_index)
+    ):
+        result = import_message(message_id, attachment_ids, service=service, force=True)
+        dup = None
     rows = result.get("receipts") or []
     usable = [r for r in rows if not (r.get("metadata") or {}).get("error")]
     match_id = None
     warning = None
     matched_existing = False
-    dup = result.get("duplicate_of")
     if dup and not rows:
         existing = db.get_receipt_by_id(dup["receipt_id"])
         status = (existing or {}).get("match_status") or "pending"
