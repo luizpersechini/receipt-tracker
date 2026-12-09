@@ -26,9 +26,13 @@ def test_homebrew_shim_only_affects_darwin(monkeypatch):
     assert ctypes.util.find_library is orig or callable(ctypes.util.find_library)
 
 
-def test_homebrew_shim_passes_through_standard_lookups():
+def test_homebrew_shim_passes_through_standard_lookups(monkeypatch):
     """On any platform, a name resolvable by the original find_library() must
     still resolve. The shim only ADDS fallback paths."""
+    # The app is started with DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib,
+    # which replaces dyld's default fallback dirs (so /usr/lib isn't searched
+    # and `c` can't be found). Drop it so the test doesn't depend on the shell.
+    monkeypatch.delenv("DYLD_FALLBACK_LIBRARY_PATH", raising=False)
     # `c` (libSystem on macOS, libc.so.* on Linux) is universally findable.
     assert ctypes.util.find_library("c") is not None
 
