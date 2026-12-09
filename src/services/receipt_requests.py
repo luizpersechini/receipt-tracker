@@ -81,8 +81,10 @@ def _amount(txn: dict) -> float:
 
 def open_lines(rule: dict, statements: Optional[list] = None) -> list[dict]:
     """The rule's charges with no receipt, oldest first, each with the day it
-    was requested (or None)."""
-    asked = _read().get("requested") or {}
+    was requested (or None) and whether its reminder was dismissed."""
+    data = _read()
+    asked = data.get("requested") or {}
+    hidden = data.get("dismissed") or {}
     out = []
     for st in statements if statements is not None else db.get_all_statements():
         if st.get("archived"):
@@ -106,6 +108,7 @@ def open_lines(rule: dict, statements: Optional[list] = None) -> list[dict]:
                     "amount": _amount(t),
                     "description": t.get("description") or "",
                     "requested_on": (asked.get(str(st["id"])) or {}).get(str(i)),
+                    "dismissed": bool((hidden.get(str(st["id"])) or {}).get(str(i))),
                 }
             )
     out.sort(key=lambda x: (x["date"], x["statement_id"], x["index"]))
@@ -177,7 +180,9 @@ def compose(rule: dict, lines: list[dict]) -> Optional[dict]:
 def pending(statement_id: Optional[int] = None) -> list[dict]:
     """Per rule with open lines: the lines, the request for those not asked
     yet (`email`) and, once some were asked, a reminder for all still open
-    (`reminder`). With `statement_id`, only that statement's lines."""
+    (`reminder`). `dismissed` is true when every line was asked and its
+    reminder dismissed; a new line brings the rule back. With
+    `statement_id`, only that statement's lines."""
     statements = db.get_all_statements()
     out = []
     for rule in rules():
@@ -195,6 +200,7 @@ def pending(statement_id: Optional[int] = None) -> list[dict]:
                 "lines": lines,
                 "email": compose(rule, fresh),
                 "reminder": compose(rule, lines) if len(fresh) < len(lines) else None,
+                "dismissed": all(x["dismissed"] for x in lines),
             }
         )
     return out
@@ -208,5 +214,18 @@ def mark_requested(lines: list[dict], when: Optional[str] = None) -> int:
     asked = data.setdefault("requested", {})
     for x in lines:
         asked.setdefault(str(int(x["statement_id"])), {})[str(int(x["index"]))] = when
+    write_json(_path(), data)
+    return len(lines)
+
+
+@locked(_path)
+def dismiss(lines: list[dict], when: Optional[str] = None) -> int:
+    """Stop reminding about these (statement_id, index) lines. They stay
+    open; only the banner stops counting them."""
+    when = when or date.today().isoformat()
+    data = _read()
+    hidden = data.setdefault("dismissed", {})
+    for x in lines:
+        hidden.setdefault(str(int(x["statement_id"])), {})[str(int(x["index"]))] = when
     write_json(_path(), data)
     return len(lines)

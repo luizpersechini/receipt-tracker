@@ -106,6 +106,24 @@ def test_requested_lines_are_asked_once_then_only_reminded(env):
     assert rr.pending(statement_id=sid + 1) == []
 
 
+def test_dismissed_reminder_stays_hidden_until_a_new_line(env):
+    _rules(env, RULE)
+    sid = db.save_statement("f.pdf", "f.pdf", [_txn("EC*CLIENTES", 200.0, "2026-11-13"), _txn("EC*CLIENTES", 400.0, "2026-11-19")])
+    both = [{"statement_id": sid, "index": 0}, {"statement_id": sid, "index": 1}]
+    rr.mark_requested(both, when="2026-12-08")
+    assert rr.pending()[0]["dismissed"] is False
+    assert rr.dismiss(both, when="2026-12-09") == 2
+    (req,) = rr.pending()
+    assert req["dismissed"] is True and len(req["lines"]) == 2  # still open, only quiet
+    assert rr.rules() == [RULE] and "requested" in json.loads((env / "receipt_requests.json").read_text())
+    # next month's bill brings a new payment: the rule is back, the new line first to ask
+    sid2 = db.save_statement("g.pdf", "g.pdf", [_txn("MP *CLIENTES", 200.0, "2026-12-05")])
+    (req,) = rr.pending()
+    assert req["dismissed"] is False and req["email"]["subject"] == "Recibos Motorista – 05/12"
+    assert [x["dismissed"] for x in req["lines"]] == [True, True, False]
+    assert rr.pending(statement_id=sid2)[0]["dismissed"] is False
+
+
 def test_endpoints(env):
     from fastapi.testclient import TestClient
 
@@ -121,3 +139,7 @@ def test_endpoints(env):
         ok = client.post("/api/receipt-requests/sent", json={"lines": [{"statement_id": sid, "index": 0}]})
         assert ok.json() == {"success": True, "marked": 1}
         assert client.get(f"/api/receipt-requests?statement_id={sid}").json()["requests"][0]["email"] is None
+        assert client.post("/api/receipt-requests/dismiss", json={"lines": "x"}).status_code == 422
+        gone = client.post("/api/receipt-requests/dismiss", json={"lines": [{"statement_id": sid, "index": 0}]})
+        assert gone.json() == {"success": True, "dismissed": 1}
+        assert client.get("/api/receipt-requests").json()["requests"][0]["dismissed"] is True

@@ -1725,7 +1725,9 @@ const Reconcile = (() => {
   function _renderRequestBanner() {
     const el = $("reconRequestBanner");
     if (!el) return;
-    const reqs = reconState.requests || [];
+    // A rule whose open lines were all asked and dismissed stays hidden
+    // until a new line shows up.
+    const reqs = (reconState.requests || []).filter((r) => !r.dismissed);
     if (!reqs.length) {
       el.hidden = true;
       el.innerHTML = "";
@@ -1746,7 +1748,10 @@ const Reconcile = (() => {
           text = `Asked ${escHtml(r.to_name)} on ${escHtml(_shortDay(last))} for <strong>${n}</strong> ${escHtml(r.label)} receipt${n === 1 ? "" : "s"} (${escHtml(days)})`;
         }
         const label = fresh.length ? `Ask ${r.to_name}` : "Ask again";
-        return `<div class="recon-request-row"><span>${text}</span><button class="btn btn-ghost btn-sm" data-request="${k}">${escHtml(label)}</button></div>`;
+        const dismiss = fresh.length
+          ? ""
+          : `<button class="btn btn-ghost btn-sm" data-dismiss="${k}" title="Stop reminding about these; a new payment brings it back">Dismiss</button>`;
+        return `<div class="recon-request-row"><span>${text}</span><span class="recon-request-actions"><button class="btn btn-ghost btn-sm" data-request="${k}">${escHtml(label)}</button>${dismiss}</span></div>`;
       })
       .join("");
     el.querySelectorAll("[data-request]").forEach((btn) =>
@@ -1754,6 +1759,25 @@ const Reconcile = (() => {
         _askForReceipts(reqs[Number(btn.dataset.request)]),
       ),
     );
+    el.querySelectorAll("[data-dismiss]").forEach((btn) =>
+      btn.addEventListener("click", () =>
+        _dismissRequest(reqs[Number(btn.dataset.dismiss)]),
+      ),
+    );
+  }
+
+  async function _dismissRequest(r) {
+    try {
+      await api("POST", "/api/receipt-requests/dismiss", {
+        lines: r.lines.map((x) => ({
+          statement_id: x.statement_id,
+          index: x.index,
+        })),
+      });
+    } catch (e) {
+      _flash("err", `Couldn't dismiss: ${e.message}`);
+    }
+    _loadRequests();
   }
 
   // Opens the written request in the user's mail (they press Send) and

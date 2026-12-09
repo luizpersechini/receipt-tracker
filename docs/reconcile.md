@@ -389,6 +389,9 @@ removed (`*` and `?` are wildcards), so `*CLIENTES` covers `EC*CLIENTES`,
 - The app sends nothing itself. Opening the request marks those lines as
   asked (`requested` in the same file); the banner then reads "Asked … on"
   with **Ask again**, which lists every line still open.
+- Once everything listed was asked, **Dismiss** hides the row (saved as
+  `dismissed` in the same file). A new open line, e.g. next month's bill,
+  brings it back with only that line to ask.
 - A line leaves the list when it gets a receipt.
 
 No file, no rules: nothing is shown. Code: `services/receipt_requests.py`.

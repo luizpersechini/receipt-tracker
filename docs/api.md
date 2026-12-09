@@ -468,6 +468,12 @@ amount, description, requested_on}], email, reminder}]}`. `email` is
 Body `{lines: [{statement_id, index}]}`. Marks them as asked today. Returns
 `{success, marked}`; 422 on an empty or malformed list.
 
+### `POST /api/receipt-requests/dismiss`
+
+Body `{lines: [{statement_id, index}]}`. Stops the reminder for those lines;
+a rule whose open lines are all dismissed comes back as `dismissed: true`
+(the banner hides it). Returns `{success, dismissed}`.
+
 `POST /api/upload/statement` also returns `receipt_requests`:
 `[{statement_id, label, to_name, count, dates}]` for the new statement.
 `POST /api/match` returns `portal`: `{vendor, configured, fetched: [{date,

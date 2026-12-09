@@ -4225,6 +4225,11 @@ tr.stmt-archived:hover {
 .recon-request-banner[hidden] {
   display: none;
 }
+.recon-request-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .recon-request-row {
   display: flex;
   align-items: center;

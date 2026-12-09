@@ -18,16 +18,26 @@ async def list_receipt_requests(statement_id: Optional[int] = Query(None)):
     return JSONResponse({"requests": rows})
 
 
-@router.post("/sent")
-async def mark_receipt_request_sent(body: dict = Body(...)):
-    """Remember `{lines: [{statement_id, index}]}` as requested today. Called
-    when the user opens the request in their mail."""
+def _lines(body) -> list[dict]:
     lines = body.get("lines") if isinstance(body, dict) else None
     if not isinstance(lines, list) or not lines:
         raise HTTPException(status_code=422, detail="lines is required")
     try:
-        clean = [{"statement_id": int(x["statement_id"]), "index": int(x["index"])} for x in lines]
+        return [{"statement_id": int(x["statement_id"]), "index": int(x["index"])} for x in lines]
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=422, detail="each line needs statement_id and index")
-    count = await asyncio.to_thread(receipt_requests.mark_requested, clean)
+
+
+@router.post("/sent")
+async def mark_receipt_request_sent(body: dict = Body(...)):
+    """Remember `{lines: [{statement_id, index}]}` as requested today. Called
+    when the user opens the request in their mail."""
+    count = await asyncio.to_thread(receipt_requests.mark_requested, _lines(body))
     return JSONResponse({"success": True, "marked": count})
+
+
+@router.post("/dismiss")
+async def dismiss_receipt_request(body: dict = Body(...)):
+    """Hide the reminder for `{lines: [{statement_id, index}]}`."""
+    count = await asyncio.to_thread(receipt_requests.dismiss, _lines(body))
+    return JSONResponse({"success": True, "dismissed": count})
