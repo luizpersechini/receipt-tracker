@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from src.services.matching_engine import match_receipts_to_statements
 
 
@@ -141,3 +143,41 @@ def test_cancelled_charge_is_not_offered_to_the_matcher():
     assert result["matches"] == []
     assert [r["id"] for r in result["unmatched_receipts"]] == [1]
     assert result["unmatched_transactions"] == []
+
+
+# ─── amount disagreement (known gaps, see qa-ideas) ──────────────────────────
+
+_AMOUNT_GATE = (
+    "matching_engine gate lets exact date + vendor reach 0.5 with an amount "
+    "score of 0, so a same-day, same-vendor line of a different amount pairs"
+)
+
+
+@pytest.mark.xfail(strict=True, reason=_AMOUNT_GATE)
+def test_same_day_same_vendor_different_amount_does_not_match():
+    """Two Uber rides on one day: the receipt for the R$18.40 ride must not be
+    pinned to the R$45.90 line just because date and vendor agree."""
+    receipts = [_receipt(1, date="2026-04-30", vendor="Uber", amount=18.40)]
+    statements = [_statement(10, [
+        {"date": "2026-04-30", "description": "UBER *TRIP", "amount": 45.90},
+    ])]
+    result = match_receipts_to_statements(receipts, statements)
+    assert result["matches"] == []
+    assert [r["id"] for r in result["unmatched_receipts"]] == [1]
+
+
+@pytest.mark.xfail(strict=True, reason=_AMOUNT_GATE)
+def test_leftover_receipt_is_not_paired_with_a_line_of_another_amount():
+    """Once the exact-amount pair is taken, the other receipt (R$30.00) must
+    stay open rather than land on the remaining R$45.90 line."""
+    receipts = [
+        _receipt(1, date="2026-04-30", vendor="Uber", amount=18.40),
+        _receipt(2, date="2026-04-30", vendor="Uber", amount=30.00),
+    ]
+    statements = [_statement(10, [
+        {"date": "2026-04-30", "description": "UBER *TRIP", "amount": 18.40},
+        {"date": "2026-04-30", "description": "UBER *TRIP", "amount": 45.90},
+    ])]
+    result = match_receipts_to_statements(receipts, statements)
+    assert [(m["receipt_id"], m["transaction_amount"]) for m in result["matches"]] == [(1, 18.40)]
+    assert [r["id"] for r in result["unmatched_receipts"]] == [2]
