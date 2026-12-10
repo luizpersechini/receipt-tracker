@@ -53,6 +53,12 @@ if str(ROOT) not in sys.path:
 # ─── disposable app ──────────────────────────────────────────────────────────
 
 
+# Mock OCR answers, consumed one per crop. A check that needs a specific
+# receipt pushes its answer before committing; when empty the mock returns
+# the generic QA Vendor receipt.
+MOCK_OCR: list[dict] = []
+
+
 def build_client(
     tmp: Path,
     ocr_mode: str,
@@ -114,7 +120,9 @@ def build_client(
         def fake_ocr_crops(crops):
             return [
                 {
-                    "metadata": {
+                    "metadata": MOCK_OCR.pop(0)
+                    if MOCK_OCR
+                    else {
                         "vendor_name": "QA Vendor",
                         "total_amount": 12.34,
                         "currency": "CAD",
@@ -371,6 +379,10 @@ def _c_match(client, ctx):
     # A corp_card receipt + a statement that should pair on amount/date.
     img = ctx["tmp"] / "matchrcpt.png"
     make_receipt_image(img, ["CAFE ALPHA", "Vancouver BC", "Total 11.20", "2026-05-02"])
+    # What the mock OCR reads from it (real OCR reads the image itself).
+    MOCK_OCR.append(
+        {"vendor_name": "CAFE ALPHA", "total_amount": 11.20, "date": "2026-05-02", "category": "meals"}
+    )
     with open(img, "rb") as f:
         prev = _post_file(
             client,
@@ -383,6 +395,7 @@ def _c_match(client, ctx):
     commit = client.post(
         "/api/upload/receipt/commit", json={"filename": prev["filename"], "bboxes": prev["bboxes"]}
     ).json()
+    MOCK_OCR.clear()  # unused under real OCR
     rids = {x["receipt_id"] for x in commit.get("receipts", [])}
     csvp = ctx["tmp"] / "m.csv"
     make_statement_csv(csvp)

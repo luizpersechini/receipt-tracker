@@ -236,7 +236,6 @@ def test_parcela_suffix_is_not_repeated():
 # ─── two purchases sharing stem, date and plan length ───────────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="group key has no amount: same-day purchases at one store merge")
 def test_same_day_purchases_at_one_store_are_separate_groups():
     # Two 3x purchases at one store on one day: 25,62 and 40,00 a month.
     sts = [
