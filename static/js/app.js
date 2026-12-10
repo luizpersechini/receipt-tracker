@@ -45,7 +45,9 @@ const api = async (method, path, body) => {
         : detail
           ? JSON.stringify(detail)
           : res.statusText;
-    throw new Error(msg);
+    const error = new Error(msg);
+    error.status = res.status;
+    throw error;
   }
   // 204 No Content carries no body — DELETE /api/matches/{id} returns that
   // and the previous unconditional res.json() threw a SyntaxError that bled
@@ -1680,21 +1682,22 @@ const Reconcile = (() => {
     if (reconState.statementId != null) sel.value = reconState.statementId;
   }
 
-  async function _selectStatement(id) {
+  async function _selectStatement(id, isCurrent = () => true) {
     reconState.statementId = id;
     try {
       const res = await api("GET", `/api/statements/${id}/transactions`);
       // Stale-response guard: if the user switched statements while this
       // request was in flight, the older response must not clobber the newer
       // statement's transactions (later edits would PUT to wrong indices).
-      if (reconState.statementId !== id) return;
+      // `isCurrent` drops a re-read overtaken by a later pair/unlink.
+      if (reconState.statementId !== id || !isCurrent()) return;
       // Sort ascending by date so receipts and txns line up chronologically
       // (makes drag-drop targeting much easier on long statements).
       reconState.txns = (res.transactions || [])
         .map((t) => ({ ...t }))
         .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
     } catch (e) {
-      if (reconState.statementId !== id) return;
+      if (reconState.statementId !== id || !isCurrent()) return;
       _flash("err", `Failed to load transactions: ${e.message}`);
       reconState.txns = [];
     }
@@ -2802,11 +2805,26 @@ const Reconcile = (() => {
     await _pair(receipt.id, txnIndex);
   }
 
+  // Pair and unlink change more than the line on screen: the server carries
+  // a receipt onto sibling parcelas, learns or forgets a vendor name and
+  // drops carried copies. Once it confirms, re-read the board. Each action
+  // bumps `_syncSeq` first, so a re-read still in flight from an earlier
+  // action can't overwrite the newer one's on-screen change.
+  let _syncSeq = 0;
+  async function _resync() {
+    const seq = ++_syncSeq;
+    const current = () => seq === _syncSeq;
+    if (reconState.statementId != null)
+      await _selectStatement(reconState.statementId, current);
+    await _refreshReceiptsOnly(current);
+  }
+
   async function _pair(receiptId, txnIndex) {
     const receipt = reconState.receipts.find((r) => r.id === receiptId);
     const txn = reconState.txns.find((t) => t.index === txnIndex);
     if (!receipt || !txn) return;
     if (receipt.matched) return; // receipt is still 1:1
+    _syncSeq++;
 
     // Optimistic update — append to the cumulative matches array. We use
     // a negative placeholder id; the API response replaces it.
@@ -2841,6 +2859,7 @@ const Reconcile = (() => {
       const slot = txn.matches.find((m) => m.id === optimistic.id);
       if (slot) slot.id = res.id;
       if (txn.match === optimistic) txn.match = slot;
+      await _resync();
     } catch (e) {
       receipt.matched = snapshot.matched;
       txn.matches = snapshot.matches;
@@ -2866,6 +2885,7 @@ const Reconcile = (() => {
       }
     }
     if (!txn || !matchEntry) return;
+    _syncSeq++;
     const receiptId = matchEntry.receipt_id;
     const receipt = reconState.receipts.find((r) => r.id === receiptId);
 
@@ -2886,7 +2906,15 @@ const Reconcile = (() => {
 
     try {
       await api("DELETE", `/api/matches/${matchId}`);
+      await _resync();
     } catch (e) {
+      if (e.status === 404) {
+        // Already gone on the server (a carried copy dropped with its
+        // source): the board was behind, not the unlink wrong.
+        await _resync();
+        if (typeof loadStats === "function") loadStats();
+        return;
+      }
       txn.matches = snapshot.matches;
       txn.match = snapshot.match;
       if (receipt && snapshot.matched != null)
@@ -2939,9 +2967,10 @@ const Reconcile = (() => {
     }
   }
 
-  async function _refreshReceiptsOnly() {
+  async function _refreshReceiptsOnly(isCurrent = () => true) {
     try {
       const rcpts = await api("GET", "/api/receipts");
+      if (!isCurrent()) return;
       reconState.receipts = (rcpts.receipts || []).map((r) => {
         const m = (() => {
           try {
