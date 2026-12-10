@@ -231,3 +231,27 @@ def test_parcela_suffix_is_not_repeated():
     assert erp._with_installment("TENIS (parcela 2/3)", "02/03") == "TENIS (parcela 2/3)"
     assert erp._with_installment("UBER", None) == "UBER"
     assert erp._with_installment("ITEM 12/03", "02/03") == "ITEM 12/03 (parcela 02/03)"  # 12/03 is not 2/3
+
+
+# ─── two purchases sharing stem, date and plan length ───────────────────────
+
+
+@pytest.mark.xfail(strict=True, reason="group key has no amount: same-day purchases at one store merge")
+def test_same_day_purchases_at_one_store_are_separate_groups():
+    # Two 3x purchases at one store on one day: 25,62 and 40,00 a month.
+    sts = [
+        _s(1, [_t("ML*X01/03", 25.62), _t("ML*X01/03", 40.00)]),
+        _s(2, [_t("ML*X02/03", 25.62), _t("ML*X02/03", 40.00)]),
+    ]
+    assert si.same_purchase(sts, (1, 0), (2, 0))
+    assert not si.same_purchase(sts, (1, 0), (1, 1))
+    assert not si.same_purchase(sts, (1, 0), (2, 1))
+    # The 25,62 purchase's receipt is carried to its own parcela only.
+    out = si.carry_over(sts, [_m(7, 1, 0)])
+    assert [(p["receipt_id"], p["statement_id"], p["transaction_index"]) for p in out] == [(7, 2, 0)]
+
+
+def test_rounding_cents_on_the_first_parcela_keep_one_group():
+    # 100,00 in 3x: the bank puts the extra cent on the first parcela.
+    sts = [_s(1, [_t("ML*X01/03", 33.34), _t("ML*X02/03", 33.33), _t("ML*X03/03", 33.33)])]
+    assert si.same_purchase(sts, (1, 0), (1, 1)) and si.same_purchase(sts, (1, 0), (1, 2))

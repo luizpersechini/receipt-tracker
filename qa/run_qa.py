@@ -366,7 +366,7 @@ def _c_statement(client, ctx):
     return f"{up.get('transaction_count')} txns parsed"
 
 
-@check("matching: POST /match runs without error")
+@check("matching: a receipt pairs with its statement line")
 def _c_match(client, ctx):
     # A corp_card receipt + a statement that should pair on amount/date.
     img = ctx["tmp"] / "matchrcpt.png"
@@ -380,17 +380,24 @@ def _c_match(client, ctx):
             "image/png",
             {"single": "true"},
         ).json()
-    client.post(
+    commit = client.post(
         "/api/upload/receipt/commit", json={"filename": prev["filename"], "bboxes": prev["bboxes"]}
-    )
+    ).json()
+    rids = {x["receipt_id"] for x in commit.get("receipts", [])}
     csvp = ctx["tmp"] / "m.csv"
     make_statement_csv(csvp)
     with open(csvp, "rb") as f:
         _post_file(client, "/api/upload/statement", "m.csv", f.read(), "text/csv")
     r = client.post("/api/match")
     assert r.status_code == 200, f"{r.status_code}: {r.text[:200]}"
-    stats = client.get("/api/stats").json()
-    return f"stats keys={sorted(stats)[:4]}"
+    # The receipt reads CAFE ALPHA 11.20 on 2026-05-02: it must end up on
+    # that line, not merely let /match return 200.
+    matches = client.get("/api/matches").json()["matches"]
+    paired = [m for m in matches if m["receipt_id"] in rids]
+    assert paired, f"receipt {sorted(rids)} not matched ({len(matches)} match(es) in all)"
+    desc = paired[0]["transaction_data"].get("description")
+    assert desc == "CAFE ALPHA VANCOUVER", desc
+    return f"receipt -> {desc}"
 
 
 @check("review queue: PDF preview queues pages, commit drains")
