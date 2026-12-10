@@ -16,7 +16,7 @@ def _b64(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).decode()
 
 
-def _msg(mid, *, subject="Your receipt", atts=(), html=None, labels=(), sender="invoice@x.com", snippet="snip"):
+def _msg(mid, *, subject="Your receipt", atts=(), html=None, labels=(), sender="invoice@x.com", snippet="snip", internal_date="1788831858000"):
     parts = []
     for i, (fname, mime) in enumerate(atts):
         parts.append({"mimeType": mime, "filename": fname, "body": {"attachmentId": f"att{i}", "size": 123}})
@@ -25,7 +25,7 @@ def _msg(mid, *, subject="Your receipt", atts=(), html=None, labels=(), sender="
     return {
         "id": mid,
         "threadId": f"t{mid}",
-        "internalDate": "1788831858000",  # 2026-09-08T01:44 UTC
+        "internalDate": internal_date,  # default 2026-09-08T01:44 UTC
         "snippet": snippet,
         "labelIds": list(labels),
         "payload": {
@@ -711,7 +711,7 @@ def test_import_drops_duplicate_found_after_ocr_and_force_overrides(env, monkeyp
     out = gs.import_message("m2", service=svc)
     assert out["receipts"] == [] and out["duplicate_of"]["reason"] == "same vendor, total and date"
     assert not list(settings.receipts_dir.glob("gmail_*"))  # the downloaded copy is removed
-    assert svc.modified  # still labelled
+    assert svc.modified == []  # a guess: not labelled, so the e-mail can still be found
 
     forced = gs.import_message("m2", service=svc, force=True)
     assert len(forced["receipts"]) == 1 and forced["duplicate_of"] is None
@@ -774,3 +774,76 @@ def test_imported_count_failure_does_not_break_the_search(env, monkeypatch):
     monkeypatch.setattr(gs.gmail_ingest, "list_message_ids", flaky)
     out = gs.search("x", 10, service=svc)
     assert [m["id"] for m in out["messages"]] == ["n1"] and out["hidden"]["in_app"] == 0
+
+
+# ─── a "duplicate" that is a second, distinct purchase ───────────────────────
+#
+# Same vendor + amount within a few days is a guess, not proof: it must not
+# hide the e-mail, and it must not block a second purchase from being imported.
+
+
+def _estapar(mid, internal_date):
+    return _msg(
+        mid,
+        subject="Recibo Estapar",
+        sender="recibo@estapar.com.br",
+        html="<p>Estacionamento. Total R$ 20,00</p>",
+        internal_date=internal_date,
+    )
+
+
+def test_import_and_match_two_same_amount_purchases_get_two_receipts(env, monkeypatch):
+    """Parking at R$20,00 on two consecutive days: two lines, two e-mails,
+    two receipts. The second must not be refused as a duplicate of the first."""
+    from src.services import receipt_pdf
+
+    db = env
+    sid = db.save_statement(
+        "s.pdf",
+        "s.pdf",
+        [_txn("ESTAPAR", 20.0, date="2026-09-08"), _txn("ESTAPAR", 20.0, date="2026-09-09")],
+    )
+    svc = FakeGmail([_estapar("m1", "1788831858000"), _estapar("m2", "1788918258000")])  # a day apart
+    monkeypatch.setattr(receipt_pdf, "is_available", lambda: True)
+    monkeypatch.setattr(receipt_pdf, "render_html_to_pdf", lambda html, **k: b"%PDF")
+    days = iter(["2026-09-08", "2026-09-09"])
+    monkeypatch.setattr(
+        gs,
+        "_ocr",
+        lambda p: [{"metadata": {"vendor_name": "Estapar", "total_amount": 20.0, "currency": "BRL", "date": next(days)}, "crop": None}],
+    )
+
+    first = gs.import_and_match(sid, 0, "m1", service=svc)
+    assert first["match_id"] and first["warning"] is None  # sanity: the first purchase imports
+
+    second = gs.import_and_match(sid, 1, "m2", service=svc)
+    assert second["warning"] is None and second["match_id"]
+    assert len(db.get_all_receipts()) == 2
+    assert sorted(m["transaction_index"] for m in db.get_matches_for_statement(sid)) == [0, 1]
+
+
+def test_heuristic_duplicate_is_not_labelled_processed(env, monkeypatch):
+    """A duplicate judged only by vendor + amount + date is a guess. Labelling
+    the e-mail hides it from the finder for good, so the guess can't be undone."""
+    env.save_receipt("photo.heic", "/x", {"vendor_name": "Estapar", "date": "2026-09-08", "total_amount": 20.0, "currency": "BRL"})
+    svc = FakeGmail([_estapar("m2", "1788918258000")])
+    monkeypatch.setattr(gs, "_ocr", lambda p: pytest.fail("OCR must not run for a duplicate found before OCR"))
+    out = gs.import_message("m2", service=svc)
+    assert out["duplicate_of"]["reason"] == "same amount, date and vendor"  # sanity: the heuristic rule fired
+    assert svc.modified == []
+
+
+def test_guessed_duplicate_on_a_sibling_parcela_is_not_imported_again(env, monkeypatch):
+    """The receipt already proves parcela 01/02; the same e-mail offered for
+    02/02 is the same purchase, so nothing new is imported."""
+    db = env
+    txns = [_txn("ESTAPAR 01/02", 20.0), _txn("ESTAPAR 02/02", 20.0)]
+    sid = db.save_statement("s.pdf", "s.pdf", txns)
+    rid = db.save_receipt("photo.heic", "/x", {"vendor_name": "Estapar", "date": "2026-09-08", "total_amount": 20.0, "currency": "BRL"})
+    db.save_match(rid, sid, txns[0], None, match_kind="manual", transaction_index=0)
+    db.update_receipt_match_status(rid, "matched")
+    svc = FakeGmail([_estapar("m2", "1788918258000")])
+    monkeypatch.setattr(gs, "_ocr", lambda p: pytest.fail("the same purchase must not be imported again"))
+    out = gs.import_and_match(sid, 1, "m2", service=svc)
+    assert out["match_id"] is None and "already in the app as receipt #" in out["warning"]
+    assert len(db.get_all_receipts()) == 1
