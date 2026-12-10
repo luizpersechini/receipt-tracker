@@ -153,7 +153,10 @@ async def remove_statement(statement_id: int):
             statement_costcenters,
             statement_labels,
             statement_notes,
+            vendor_aliases,
         )
+
+        await asyncio.to_thread(vendor_aliases.prune_learned)
 
         await asyncio.to_thread(statement_contas.clear_statement, statement_id)
         await asyncio.to_thread(statement_notes.clear_statement, statement_id)

@@ -915,12 +915,10 @@ def _html_with_image(mid, *, disposition="inline", size=2_048, filename="logo.pn
     }
 
 
-@pytest.mark.xfail(strict=True, reason="an inline logo counts as an attachment")
 def test_inline_logo_is_not_an_attachment():
     assert gs.summarize(_html_with_image("m1"), None)["attachments"] == []
 
 
-@pytest.mark.xfail(strict=True, reason="import OCRs the inline logo instead of rendering the body")
 def test_import_renders_the_body_when_the_only_image_is_a_logo(env, monkeypatch):
     svc = FakeGmail([_html_with_image("m1")], attachments={("m1", "att-img"): b"PNG"})
     from src.services import receipt_pdf

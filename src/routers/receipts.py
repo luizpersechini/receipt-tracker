@@ -19,7 +19,7 @@ from ..schemas.receipts import (
     ReceiptEdit,
     ReocrRequest,
 )
-from ..services import review_queue
+from ..services import review_queue, vendor_aliases
 from ..services.llm_processor import ocr_crops, process_with_segments
 from ..services.receipt_segmenter import segment_with_boxes
 from ..services.uploads import safe_name, save_upload
@@ -348,6 +348,7 @@ async def get_receipts():
 async def remove_receipt(receipt_id: int):
     try:
         await asyncio.to_thread(db.delete_receipt, receipt_id)
+        await asyncio.to_thread(vendor_aliases.prune_learned)
         return JSONResponse({"success": True})
     except Exception as e:
         logger.exception("delete receipt failed")
@@ -457,6 +458,8 @@ async def dedupe_uber():
                 db.delete_receipt(victim["id"])
                 removed += 1
             kept += 1
+        if removed:
+            vendor_aliases.prune_learned()
         return {
             "groups_with_dupes": groups_with_dupes,
             "kept": kept,
@@ -795,6 +798,8 @@ async def dedupe_all(dry_run: bool = False):
         if not dry_run:
             for rid in to_remove:
                 db.delete_receipt(rid)
+            if to_remove:
+                vendor_aliases.prune_learned()
 
         return {
             "groups_with_dupes": groups_with_dupes,
@@ -818,6 +823,8 @@ async def bulk_delete(body: BulkDeleteRequest):
     def _delete_all(ids):
         for rid in ids:
             db.delete_receipt(rid)
+        if ids:
+            vendor_aliases.prune_learned()
         return len(ids)
 
     try:

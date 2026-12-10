@@ -273,7 +273,6 @@ def test_matching_teaches_the_alias_and_unlinking_forgets_it(env):
 # ─── learned aliases: clearing sticks, deleting the source forgets ─────────
 
 
-@pytest.mark.xfail(strict=True, reason="clearing a learned alias is undone by the next learning pass")
 def test_cleared_learned_alias_is_not_learned_again(store):
     statements = [_s(1, [_t("FELEMPREEND-CTTOSC", 80.0)])]
     matches = [_m(1, 10, 1, 0, "FEL Empreendimentos")]
@@ -295,14 +294,12 @@ def _taught(env):
     return c, sid, rid
 
 
-@pytest.mark.xfail(strict=True, reason="deleting the receipt that taught an alias leaves the alias behind")
 def test_deleting_the_teaching_receipt_forgets_its_alias(env):
     c, _, rid = _taught(env)
     assert c.delete(f"/api/receipts/{rid}").status_code == 200
     assert va.get_map() == {}
 
 
-@pytest.mark.xfail(strict=True, reason="deleting the statement a match taught from leaves the alias behind")
 def test_deleting_the_statement_forgets_the_aliases_its_matches_taught(env):
     c, sid, _ = _taught(env)
     assert c.delete(f"/api/statements/{sid}").status_code == 200

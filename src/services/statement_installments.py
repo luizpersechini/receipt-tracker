@@ -198,12 +198,23 @@ def carried_from(statements: list[dict], matches: Iterable[dict], line: Key, rec
 # ─── DB-touching helpers (the rest of this module is pure) ──────────────────
 
 
+def _completed_lines(statements: list[dict]) -> set[Key]:
+    return {
+        (s["id"], i)
+        for s in statements
+        if s.get("archived")
+        for i in range(len(s.get("transactions") or []))
+    }
+
+
 def apply_carry_over(skip: Iterable[Key] = ()) -> list[dict]:
     """Save the carried matches for every installment purchase. Idempotent:
-    a line that already has a match is never touched."""
+    a line that already has a match is never touched, and neither is a line
+    on a completed (archived) statement."""
     from ..db import database as db
 
     statements = db.get_all_statements()
+    skip = set(skip) | _completed_lines(statements)
     proposals = carry_over(statements, db.get_all_matches(), skip)
     txn_at = {(s["id"], i): t for s in statements for i, t in enumerate(s.get("transactions") or [])}
     for p in proposals:
@@ -219,10 +230,12 @@ def apply_carry_over(skip: Iterable[Key] = ()) -> list[dict]:
 
 
 def clear_carried() -> int:
-    """Drop every carried match (they are recomputed by `apply_carry_over`)."""
+    """Drop the carried matches of open statements (they are recomputed by
+    `apply_carry_over`); a completed statement keeps its own."""
     from ..db import database as db
 
-    return db.delete_matches_of_kind(KIND)
+    open_ids = [s["id"] for s in db.get_all_statements() if not s.get("archived")]
+    return db.delete_matches_of_kind(KIND, open_ids)
 
 
 def carried_copies(match: dict) -> list[int]:

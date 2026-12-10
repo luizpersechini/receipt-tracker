@@ -163,7 +163,6 @@ def _receipt(db, vendor, amount, date):
     return db.save_receipt(f"{vendor}.jpg", "", meta, None)
 
 
-@pytest.mark.xfail(strict=True, reason="Auto-match wipes and rewrites matches on archived statements")
 def test_auto_match_leaves_a_completed_statement_alone(client):
     c, db = client
     sid = db.save_statement(

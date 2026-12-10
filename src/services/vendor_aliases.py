@@ -16,7 +16,11 @@ Two sources:
   whose descriptor looks squashed (`looks_squashed`). Only those are learned:
   a generic descriptor ("MP *CLIENTES") stands for many merchants, so one
   receipt's vendor would mislabel the rest. Unlinking the match that taught
-  an alias forgets it.
+  an alias forgets it, and so does deleting its receipt or statement
+  (`prune_learned`).
+
+Clearing an alias leaves a ``cleared`` marker with no name: learning skips
+that descriptor until the user types a name for it.
 
 Stored in data/vendor_aliases.json. No file means no aliases and unchanged
 behaviour everywhere.
@@ -38,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 MANUAL = "manual"
 LEARNED = "receipt"
+CLEARED = "cleared"
 MAX_ALIAS_LEN = 80
 
 _NON_ALNUM = re.compile(r"[^0-9A-Za-zÀ-ÿ]+")
@@ -131,7 +136,8 @@ def list_aliases() -> list[dict]:
 @locked(_path)
 def set_alias(description: str, alias: Optional[str]) -> Optional[str]:
     """Save a user-typed alias for a descriptor (blank clears it). Returns
-    the stored alias, or None when cleared."""
+    the stored alias, or None when cleared. Clearing keeps a nameless
+    `cleared` marker so the name isn't learned back."""
     key = key_for(description)
     if not key:
         raise ValueError("descriptor is empty")
@@ -139,8 +145,10 @@ def set_alias(description: str, alias: Optional[str]) -> Optional[str]:
     text = _clean(alias)
     if text:
         data[key] = {"alias": text, "descriptor": _stem(description), "source": MANUAL}
-    elif data.pop(key, None) is None:
+    elif key not in data:
         return None
+    else:
+        data[key] = {"alias": "", "descriptor": _stem(description), "source": CLEARED}
     write_json(_path(), data)
     return text or None
 
@@ -220,3 +228,41 @@ def learn_current() -> list[str]:
     from ..db import database as db
 
     return learn_from_matches(db.get_all_statements(), db.get_all_matches())
+
+
+@locked(_path)
+def _drop_unheld(statements: Iterable[dict], matches: Iterable[dict]) -> list[str]:
+    """Drop learned aliases whose receipt no longer has a real match on a
+    line with that descriptor. Returns the keys dropped."""
+    by_id = {s["id"]: s for s in statements}
+    held = set()
+    for m in matches:
+        if m.get("match_kind") == statement_installments.KIND:
+            continue
+        txn = _line(by_id, m)
+        if txn:
+            held.add((key_for(txn.get("description")), m.get("receipt_id")))
+    data = _read()
+    gone = [
+        k
+        for k, v in data.items()
+        if isinstance(v, dict) and v.get("source") == LEARNED and (k, v.get("receipt_id")) not in held
+    ]
+    for k in gone:
+        del data[k]
+    if gone:
+        write_json(_path(), data)
+    return gone
+
+
+def prune_learned() -> list[str]:
+    """After a receipt or statement is deleted: forget the learned aliases
+    it was holding up, then learn again from what is still matched (another
+    receipt on the same descriptor may name it). Returns the keys dropped."""
+    from ..db import database as db
+
+    statements, matches = db.get_all_statements(), db.get_all_matches()
+    gone = _drop_unheld(statements, matches)
+    if gone:
+        learn_from_matches(statements, matches)
+    return gone

@@ -248,20 +248,49 @@ def _find_label_id(service, name: str) -> Optional[str]:
     return None
 
 
+# An image the HTML body shows by Content-ID and this small is part of the
+# e-mail's layout (a logo, an icon), not the receipt. A photo sent inline
+# from a phone is far larger, and a part marked as an attachment was
+# attached on purpose: both stay attachments.
+LAYOUT_IMAGE_MAX_BYTES = 150 * 1024
+
+
+def _part_header(part: dict, name: str) -> str:
+    for h in part.get("headers") or []:
+        if (h.get("name") or "").lower() == name:
+            return (h.get("value") or "").strip()
+    return ""
+
+
+def _is_layout_image(part: dict, mime: str, size: int, html: str) -> bool:
+    if not mime.startswith("image/") or size >= LAYOUT_IMAGE_MAX_BYTES:
+        return False
+    if _part_header(part, "content-disposition").lower().startswith("attachment"):
+        return False
+    cid = _part_header(part, "content-id").strip("<>").lower()
+    return bool(cid) and f"cid:{cid}" in html
+
+
 def _attachments(message: dict) -> list[dict]:
     out: list[dict] = []
+    html = (gmail_ingest.extract_html_body(message) or "").lower()
 
     def walk(part):
         body = part.get("body") or {}
         mime = (part.get("mimeType") or "").lower()
         fname = part.get("filename") or ""
-        if body.get("attachmentId") and (mime in IMPORTABLE_MIME or _ext_ok(fname)):
+        size = int(body.get("size") or 0)
+        if (
+            body.get("attachmentId")
+            and (mime in IMPORTABLE_MIME or _ext_ok(fname))
+            and not _is_layout_image(part, mime, size, html)
+        ):
             out.append(
                 {
                     "id": body["attachmentId"],
                     "filename": fname or f"attachment{IMPORTABLE_MIME.get(mime, '')}",
                     "mime": mime,
-                    "size": int(body.get("size") or 0),
+                    "size": size,
                 }
             )
         for sub in part.get("parts", []) or []:
