@@ -847,3 +847,37 @@ def test_guessed_duplicate_on_a_sibling_parcela_is_not_imported_again(env, monke
     out = gs.import_and_match(sid, 1, "m2", service=svc)
     assert out["match_id"] is None and "already in the app as receipt #" in out["warning"]
     assert len(db.get_all_receipts()) == 1
+
+
+# ─── amount tolerance: IOF/FX slack is for international lines ──────────────
+
+_DOMESTIC = {"section": "domestic", "original_currency": "BRL"}
+
+
+def test_domestic_line_needs_the_exact_amount():
+    # Two Uber rides on one day: the e-mail for the 95,00 ride is not amount
+    # evidence for the 100,00 line, and must stay below the pre-tick score.
+    uber = {"date": "2026-09-08", "from": "Uber Receipts <noreply@uber.com>", "subject": "Your trip with Uber", "snippet": "", "attachments": [{"id": "a"}]}
+    ev = gs._evidence(_txn("UBER *TRIP", 100.0, **_DOMESTIC), uber, "Total R$ 95,00")
+    assert not ev["amount"]
+    assert ev["score"] < 0.7
+    assert gs._evidence(_txn("UBER *TRIP", 100.0, **_DOMESTIC), uber, "Total R$ 100,00")["amount"]
+
+
+def test_international_line_keeps_the_iof_tolerance():
+    s = {"date": "2026-09-07", "from": "x@y", "subject": "Receipt", "snippet": "", "attachments": []}
+    txn = _txn("ANTHROPIC* CLAUDE SUB", 580.44, section="international", original_currency="USD", original_amount=104.0)
+    assert gs._evidence(txn, s, "Amount paid R$550.00")["amount"]
+
+
+def test_near_amount_reports_the_closest_number():
+    s = {"date": "2026-09-07", "from": "x@y", "subject": "Receipt", "snippet": "", "attachments": []}
+    ev = gs._evidence(_txn("ANTHROPIC* CLAUDE SUB", 580.44), s, "Subtotal R$550.00 Total R$575.00")
+    assert "amount 575.00 within 7%" in ev["reasons"]
+
+
+@pytest.mark.parametrize("parcela", [33.33, 33.34])
+def test_parcela_total_allows_the_rounding_cents(parcela):
+    s = {"date": "2026-09-08", "from": "Loja X <vendas@lojax.com.br>", "subject": "Seu pedido", "snippet": "", "attachments": []}
+    ev = gs._evidence(_txn("LOJAX 01/03", parcela, **_DOMESTIC), s, "Total do pedido R$ 100,00")
+    assert "amount 100.00 found" in ev["reasons"]

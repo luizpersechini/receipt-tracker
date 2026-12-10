@@ -723,7 +723,9 @@ def _mark_processed(service, msg_id: str) -> None:
 _NUM_RE = re.compile(r"(?<![\w.,])\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})(?![\w])|(?<![\w.,])\d+[.,]\d{2}(?![\w])")
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
-AMOUNT_TOLERANCE = 0.07  # IOF + FX spread between the email and the card line
+# IOF + FX spread between the email and an international card line. A
+# domestic line is billed in the e-mail's own currency: the amount must agree.
+AMOUNT_TOLERANCE = 0.07
 # Without a merchant word in the sender or subject, an amount found in some
 # email is a lead, not a match: keep it under the pre-tick threshold.
 NO_VENDOR_CAP = 0.65
@@ -753,34 +755,54 @@ def _numbers_in(text: str) -> list[float]:
     return out
 
 
-def _targets(txn: dict) -> list[float]:
-    """Values an email may state for this line: the bill amount, the
-    native-currency amount, and for a parcela the whole purchase."""
+def _targets_with_slack(txn: dict) -> list[tuple[float, float]]:
+    """Values an email may state for this line, each with how far the email
+    may be off and still state it: the bill amount and the native-currency
+    amount to the cent; for a parcela, the whole purchase give or take the
+    rounding cents of the split (the parcela carrying the remainder is off
+    by up to (n-1) cents, times n)."""
     from . import statement_installments
 
     raw = txn.get("raw_data") or {}
-    vals: list[float] = []
+    vals: list[tuple[float, float]] = []
     for v in (txn.get("amount"), raw.get("original_amount")):
         try:
             f = abs(float(v))
             if f > 0:
-                vals.append(f)
+                vals.append((f, 0.005))
         except (TypeError, ValueError):
             pass
     inst = statement_installments.parse(txn.get("description"))
     if inst and vals:
-        vals.append(round(vals[0] * inst[2], 2))
+        n = inst[2]
+        vals.append((round(vals[0][0] * n, 2), (n - 1) ** 2 * 0.01 + 0.005))
     return vals
 
 
-def _amount_evidence(targets: list[float], nums: list[float]) -> Optional[tuple[str, float]]:
-    best = None
-    for t in targets:
+def _targets(txn: dict) -> list[float]:
+    """Values an email may state for this line: the bill amount, the
+    native-currency amount, and for a parcela the whole purchase."""
+    return [v for v, _ in _targets_with_slack(txn)]
+
+
+def _is_domestic(txn: dict) -> bool:
+    raw = txn.get("raw_data") or {}
+    return raw.get("section") == "domestic" or (raw.get("original_currency") or "").upper() == "BRL"
+
+
+def _amount_evidence(txn: dict, nums: list[float]) -> Optional[tuple[str, float]]:
+    """("exact", number) when the email states one of the line's values;
+    otherwise ("near", number) for the closest number within the IOF/FX
+    tolerance, on a line that is not domestic; else None."""
+    best, best_gap = None, None
+    near_ok = not _is_domestic(txn)
+    for t, slack in _targets_with_slack(txn):
         for n in nums:
-            if abs(n - t) < 0.005:
-                return ("exact", t)
-            if abs(n - t) / t <= AMOUNT_TOLERANCE and best is None:
-                best = ("near", n)
+            if abs(n - t) <= slack:
+                return ("exact", n)
+            gap = abs(n - t) / t
+            if near_ok and gap <= AMOUNT_TOLERANCE and (best_gap is None or gap < best_gap):
+                best, best_gap = ("near", n), gap
     return best
 
 
@@ -826,12 +848,11 @@ def _evidence(
     evidence it rests on (`amount`, `vendor`)."""
     score = 0.0
     reasons: list[str] = []
-    targets = _targets(txn)
     text = f"{summary.get('subject') or ''} {summary.get('snippet') or ''} {body}"
-    best = _amount_evidence(targets, _numbers_in(text))
+    best = _amount_evidence(txn, _numbers_in(text))
     where = ""
     if pdf_text and not (best and best[0] == "exact"):
-        in_pdf = _amount_evidence(targets, _numbers_in(pdf_text))
+        in_pdf = _amount_evidence(txn, _numbers_in(pdf_text))
         if in_pdf and (best is None or in_pdf[0] == "exact"):
             best, where = in_pdf, " in the PDF"
     if best and best[0] == "exact":

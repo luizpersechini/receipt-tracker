@@ -10,8 +10,10 @@ the same descriptor with an `NN/MM` suffix:
 
 There is one receipt for the whole purchase. Lines belong together when
 they share the descriptor before the suffix, the purchase date and the
-installment count (`group_key`). Everywhere else a receipt is matched to
-exactly one line; inside a group it may be matched to every line.
+installment count (`group_key`), and their amounts agree to within the
+rounding cents a bank puts on one parcela (`index`). Everywhere else a
+receipt is matched to exactly one line; inside a group it may be matched
+to every line.
 
 Carry-over: once any line of a group has a receipt, the group's open lines
 get the same receipt as a match of kind `installment` (`carry_over` computes
@@ -28,7 +30,8 @@ import re
 from typing import Iterable, Optional
 
 Key = tuple[int, int]  # (statement_id, transaction_index)
-GroupKey = tuple[str, str, int]  # (descriptor stem, purchase date, installments)
+Bucket = tuple[str, str, int]  # (descriptor stem, purchase date, installments)
+GroupKey = tuple[str, str, int, float]  # Bucket + the purchase's lowest parcela amount
 
 KIND = "installment"
 MAX_INSTALLMENTS = 48
@@ -57,9 +60,10 @@ def _is_charge(txn: dict) -> bool:
         return False
 
 
-def group_key(txn: dict) -> Optional[GroupKey]:
-    """Identity of the purchase a line belongs to; None for anything that is
-    not an installment charge (no suffix, no date, a credit)."""
+def group_key(txn: dict) -> Optional[Bucket]:
+    """Descriptor, date and plan length of an installment charge; None for
+    anything else (no suffix, no date, a credit). Purchases sharing these are
+    told apart by amount in `index`."""
     parsed = parse(txn.get("description"))
     date = str(txn.get("date") or "")[:10]
     if not parsed or not date or not _is_charge(txn):
@@ -74,14 +78,27 @@ def label(txn: dict) -> Optional[str]:
 
 
 def index(statements: Iterable[dict]) -> dict[Key, GroupKey]:
-    """(statement_id, transaction_index) → group key, for every installment line."""
-    out: dict[Key, GroupKey] = {}
+    """(statement_id, transaction_index) → group key, for every installment line.
+
+    Lines with one descriptor, date and plan length are one purchase when
+    their amounts are within (n-1) cents of the purchase's lowest parcela:
+    the remainder of an n-way split sits on one parcela. Two purchases of
+    the same amount stay one group; nothing on the statement tells them
+    apart."""
+    lines: dict[Key, tuple[Bucket, float]] = {}
     for s in statements:
         for i, t in enumerate(s.get("transactions") or []):
-            gk = group_key(t)
-            if gk:
-                out[(s["id"], i)] = gk
-    return out
+            b = group_key(t)
+            if b:
+                lines[(s["id"], i)] = (b, round(float(t["amount"]), 2))
+    base_of: dict[tuple[Bucket, float], float] = {}
+    bases: dict[Bucket, list[float]] = {}
+    for b, amount in sorted(set(lines.values())):
+        known = bases.setdefault(b, [])
+        if not known or amount - known[-1] > (b[2] - 1) * 0.01 + 0.005:
+            known.append(amount)
+        base_of[(b, amount)] = known[-1]
+    return {k: (*b, base_of[(b, amount)]) for k, (b, amount) in lines.items()}
 
 
 def same_purchase(statements: Iterable[dict], a: Key, b: Key) -> bool:

@@ -103,7 +103,10 @@ $(date -v-7d +%Y-%m-%d)`.
   "Find receipts in Gmail"): per open line, one search by merchant words
   (noise dropped, leading parts of run-together words, alias first) and one
   by amount; lists an email only with amount or merchant evidence; reads a
-  merchant email's PDF for the amount. A descriptor naming a kind of charge
+  merchant email's PDF for the amount. Amount evidence: exact on a domestic
+  line; within 7% (IOF/FX) on an international or unmarked one; a parcela
+  matches the purchase total give or take the split's rounding cents. A
+  descriptor naming a kind of charge
   (`CHARGE_KINDS`, e.g. TAXADEEMBARQUE → airlines) searches that kind's
   senders. Read-only until import.
 - Gmail search (`services/gmail_search.py`): 60-day default window; hides
@@ -115,7 +118,8 @@ $(date -v-7d +%Y-%m-%d)`.
   Saved vendors live in
   `data/gmail_vendors.json` (`services/gmail_vendors.py`), learned on import.
 - Installments: lines ending in `NN/MM` with the same descriptor stem,
-  purchase date and count are one purchase (`services/statement_installments.py`).
+  purchase date and count, and amounts within the split's rounding cents,
+  are one purchase (`services/statement_installments.py`).
   A receipt is 1:1 with a line EXCEPT across those parcelas; open siblings get
   carried matches (`match_kind="installment"`, derived: wiped and recomputed
   by Auto-match, removed when their source match is unlinked).
