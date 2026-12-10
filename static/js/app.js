@@ -1700,6 +1700,106 @@ const Reconcile = (() => {
     }
     _applyStatementDateWindow(id);
     _render();
+    _loadRequests();
+  }
+
+  // Charges whose receipt someone else holds (rules in
+  // data/receipt_requests.json): how many are open, and a button that opens
+  // the request, ready to send, in the user's mail. Counted across every
+  // open statement, so one message covers them all.
+  async function _loadRequests() {
+    try {
+      const res = await api("GET", "/api/receipt-requests");
+      reconState.requests = res.requests || [];
+    } catch (e) {
+      reconState.requests = [];
+    }
+    _renderRequestBanner();
+  }
+
+  function _shortDay(iso) {
+    const [, m, d] = String(iso || "").split("-");
+    return m && d ? `${d}/${m}` : String(iso || "");
+  }
+
+  function _renderRequestBanner() {
+    const el = $("reconRequestBanner");
+    if (!el) return;
+    // A rule whose open lines were all asked and dismissed stays hidden
+    // until a new line shows up.
+    const reqs = (reconState.requests || []).filter((r) => !r.dismissed);
+    if (!reqs.length) {
+      el.hidden = true;
+      el.innerHTML = "";
+      return;
+    }
+    el.hidden = false;
+    el.innerHTML = reqs
+      .map((r, k) => {
+        const fresh = r.lines.filter((x) => !x.requested_on);
+        const shown = fresh.length ? fresh : r.lines;
+        const days = shown.map((x) => _shortDay(x.date)).join(", ");
+        const n = shown.length;
+        let text;
+        if (fresh.length) {
+          text = `<strong>${n}</strong> ${escHtml(r.label)} payment${n === 1 ? "" : "s"} without a receipt (${escHtml(days)})`;
+        } else {
+          const last = r.lines.map((x) => x.requested_on).sort().pop();
+          text = `Asked ${escHtml(r.to_name)} on ${escHtml(_shortDay(last))} for <strong>${n}</strong> ${escHtml(r.label)} receipt${n === 1 ? "" : "s"} (${escHtml(days)})`;
+        }
+        const label = fresh.length ? `Ask ${r.to_name}` : "Ask again";
+        const dismiss = fresh.length
+          ? ""
+          : `<button class="btn btn-ghost btn-sm" data-dismiss="${k}" title="Stop reminding about these; a new payment brings it back">Dismiss</button>`;
+        return `<div class="recon-request-row"><span>${text}</span><span class="recon-request-actions"><button class="btn btn-ghost btn-sm" data-request="${k}">${escHtml(label)}</button>${dismiss}</span></div>`;
+      })
+      .join("");
+    el.querySelectorAll("[data-request]").forEach((btn) =>
+      btn.addEventListener("click", () =>
+        _askForReceipts(reqs[Number(btn.dataset.request)]),
+      ),
+    );
+    el.querySelectorAll("[data-dismiss]").forEach((btn) =>
+      btn.addEventListener("click", () =>
+        _dismissRequest(reqs[Number(btn.dataset.dismiss)]),
+      ),
+    );
+  }
+
+  async function _dismissRequest(r) {
+    try {
+      await api("POST", "/api/receipt-requests/dismiss", {
+        lines: r.lines.map((x) => ({
+          statement_id: x.statement_id,
+          index: x.index,
+        })),
+      });
+    } catch (e) {
+      _flash("err", `Couldn't dismiss: ${e.message}`);
+    }
+    _loadRequests();
+  }
+
+  // Opens the written request in the user's mail (they press Send) and
+  // remembers those lines as asked.
+  async function _askForReceipts(r) {
+    const fresh = r.lines.filter((x) => !x.requested_on);
+    const mail = fresh.length ? r.email : r.reminder;
+    const lines = fresh.length ? fresh : r.lines;
+    const url = mail && String(mail.url || "");
+    if (!url || !/^(https:\/\/outlook\.office\.com\/|mailto:)/.test(url)) return;
+    window.open(url, "_blank", "noopener");
+    try {
+      await api("POST", "/api/receipt-requests/sent", {
+        lines: lines.map((x) => ({
+          statement_id: x.statement_id,
+          index: x.index,
+        })),
+      });
+    } catch (e) {
+      _flash("err", `Couldn't record the request: ${e.message}`);
+    }
+    _loadRequests();
   }
 
   // Prefilter the receipts pane to the selected statement's period (with a
@@ -2814,9 +2914,17 @@ const Reconcile = (() => {
         }
         // Refresh receipt match flags.
         await _refreshReceiptsOnly();
+        // Invoices downloaded from a vendor's site before matching.
+        const portal = res.portal || {};
+        const got = (portal.fetched || []).length;
+        const portalNote = got
+          ? ` ${got} ${portal.vendor} invoice${got === 1 ? "" : "s"} downloaded.`
+          : portal.error
+            ? ` ${portal.error}`
+            : "";
         _flash(
-          "ok",
-          `Auto-matched ${res.total_matched} of ${res.total_matched + res.total_unmatched_receipts} receipt${res.total_matched === 1 ? "" : "s"}.`,
+          portal.error && !got ? "warn" : "ok",
+          `Auto-matched ${res.total_matched} of ${res.total_matched + res.total_unmatched_receipts} receipt${res.total_matched === 1 ? "" : "s"}.${portalNote}`,
         );
       } else {
         _flash("err", res.message || "Auto-match returned no result.");
@@ -6285,6 +6393,15 @@ $("uploadStatementBtn").addEventListener("click", async () => {
       $("statementStatus").textContent =
         `Saved — ${res.transaction_count} transactions`;
       $("statementStatus").className = "status-msg ok";
+    }
+    // Lines whose receipt someone else holds: say how many and when, so
+    // the request (Reconcile → "Ask …") isn't forgotten.
+    for (const r of res.receipt_requests || []) {
+      const days = r.dates
+        .map((d) => d.slice(8, 10) + "/" + d.slice(5, 7))
+        .join(", ");
+      $("statementStatus").textContent +=
+        ` · ${r.count} ${r.label} payment${r.count === 1 ? "" : "s"} (${days}): ask ${r.to_name} for the receipt${r.count === 1 ? "" : "s"} in Reconcile`;
     }
     $("statementFile").value = "";
     $("statementFilename").textContent = "";

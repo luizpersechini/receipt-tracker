@@ -20,6 +20,7 @@ from .routers import (
     preview,
     receipts,
     reports,
+    requests,
     review,
     statements,
     uber,
@@ -90,6 +91,7 @@ app.include_router(uber.router)
 app.include_router(gmail.router)
 app.include_router(matches.router)
 app.include_router(aliases.router)
+app.include_router(requests.router)
 app.include_router(fx.router)
 app.include_router(reports.router)
 app.include_router(watch.router)

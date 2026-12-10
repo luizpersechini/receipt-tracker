@@ -18,6 +18,7 @@ from ..services import (
     statement_labels,
     statement_notes,
     vendor_aliases,
+    vendor_portals,
 )
 from ..services.expense_report_pdf import _joined_cost_centers, effective_detalhe
 from ..services.matching_engine import match_receipts_to_statements
@@ -46,6 +47,10 @@ async def run_match():
       5. Reset only receipts that AREN'T manually matched.
     """
     try:
+        # Invoices a vendor keeps on its website come in first, so they take
+        # part in this run. Off unless configured; never fails the match.
+        portal = await asyncio.to_thread(vendor_portals.fetch_missing)
+
         all_receipts, statements = await asyncio.gather(
             asyncio.to_thread(db.get_all_receipts),
             asyncio.to_thread(db.get_all_statements),
@@ -120,6 +125,7 @@ async def run_match():
                 "success": True,
                 "installments_carried": len(carried),
                 "aliases_learned": len(named),
+                "portal": portal,
                 "matches": result["matches"],
                 "unmatched_receipts": [
                     {

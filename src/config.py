@@ -132,6 +132,13 @@ class Settings(BaseSettings):
     gmail_processed_label: str = "rt-processed"
     gmail_max_messages_per_sync: int = 100
 
+    # Vendor portals: invoices a vendor only offers on its website
+    # (services/vendor_portals.py). Both blank = off, no request leaves the
+    # machine. Set, Auto-match signs in and downloads the invoices that open
+    # statement lines are waiting for.
+    metalpriceapi_email: Optional[str] = None
+    metalpriceapi_password: Optional[str] = None
+
     # Storage paths
     data_dir: Path = Path("data")
     db_path: Path = Path("data/receipt_tracker.db")

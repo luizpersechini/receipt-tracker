@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from ..config import settings
 from ..db import database as db
+from ..services import receipt_requests
 from ..services.statement_parser import build_index_mapping, parse_statement
 from ..services.uploads import safe_name, save_upload
 
@@ -27,6 +28,28 @@ def _group_by_cardholder(transactions: list) -> dict:
     # A file with no cardholder headers yields {None: [...]} — one group, so
     # callers treat it as a normal single statement.
     return groups
+
+
+async def _receipt_requests(statement_ids: list) -> list:
+    """The just-read statements' lines whose receipt someone else holds:
+    [{label, to_name, count, dates}] per rule. Empty with no rules."""
+    try:
+        out = []
+        for sid in statement_ids:
+            for req in await asyncio.to_thread(receipt_requests.pending, sid):
+                out.append(
+                    {
+                        "statement_id": sid,
+                        "label": req["label"],
+                        "to_name": req["to_name"],
+                        "count": len(req["lines"]),
+                        "dates": [x["date"] for x in req["lines"]],
+                    }
+                )
+        return out
+    except Exception:  # noqa: BLE001 — a reminder must never fail an upload
+        logger.exception("receipt request count failed")
+        return []
 
 
 @router.post("/upload/statement")
@@ -67,6 +90,9 @@ async def upload_statement(file: UploadFile = File(...)):
                     "statement_id": created[0]["statement_id"],
                     "filename": filename,
                     "transaction_count": len(transactions),
+                    "receipt_requests": await _receipt_requests(
+                        [c["statement_id"] for c in created]
+                    ),
                 }
             )
 
@@ -82,6 +108,7 @@ async def upload_statement(file: UploadFile = File(...)):
             "statement_id": statement_id,
             "filename": filename,
             "transaction_count": len(transactions),
+            "receipt_requests": await _receipt_requests([statement_id]),
         }
         # A 0-transaction PDF used to be indistinguishable from a good upload
         # in the UI. Diagnose why (scan vs unrecognized layout) and say so.
