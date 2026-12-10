@@ -149,3 +149,34 @@ def test_delete_statement_removes_its_file(client):
     sid = db.save_statement("stmt.csv", str(f), [{"amount": "10", "date": "2026-04-01"}])
     db.delete_statement(sid)
     assert not f.exists()
+
+
+# ─── Auto-match leaves a completed statement alone ──────────────────────────
+
+
+def _line(desc, amount, date):
+    return {"date": date, "description": desc, "amount": amount, "category": "other"}
+
+
+def _receipt(db, vendor, amount, date):
+    meta = {"vendor_name": vendor, "total_amount": amount, "currency": "BRL", "date": date}
+    return db.save_receipt(f"{vendor}.jpg", "", meta, None)
+
+
+def test_auto_match_leaves_a_completed_statement_alone(client):
+    c, db = client
+    sid = db.save_statement(
+        "jul.pdf", "", [_line("CAFE ALPHA", 50.0, "2026-07-09"), _line("PADARIA REAL", 30.0, "2026-07-10")]
+    )
+    r1 = _receipt(db, "CAFE ALPHA", 50.0, "2026-07-09")
+    assert c.post("/api/match").json()["total_matched"] == 1
+    before = [(m["id"], m["receipt_id"], m["transaction_index"]) for m in db.get_all_matches()]
+    c.post(f"/api/statements/{sid}/archive", json={"archived": True})
+    # A receipt for the open line arrives after the statement was reported.
+    r2 = _receipt(db, "PADARIA REAL", 30.0, "2026-07-10")
+    c.post("/api/match")
+    after = [(m["id"], m["receipt_id"], m["transaction_index"]) for m in db.get_all_matches()]
+    assert after == before  # same rows, not wiped and saved again
+    assert db.get_receipt_by_id(r1)["match_status"] == "matched"
+    assert db.get_receipt_by_id(r2)["match_status"] != "matched"
+

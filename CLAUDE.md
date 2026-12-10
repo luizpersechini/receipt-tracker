@@ -108,7 +108,8 @@ $(date -v-7d +%Y-%m-%d)`.
   matches the purchase total give or take the split's rounding cents. A
   descriptor naming a kind of charge
   (`CHARGE_KINDS`, e.g. TAXADEEMBARQUE → airlines) searches that kind's
-  senders. Read-only until import.
+  senders. Read-only until import. A small image the HTML shows by
+  Content-ID (a logo) is layout, not an attachment.
 - Gmail search (`services/gmail_search.py`): 60-day default window; hides
   e-mails already in the app by content (`services/gmail_dedupe.py`, checks
   the receipts table, not the Gmail label) and non-receipts; import has the
@@ -117,6 +118,9 @@ $(date -v-7d +%Y-%m-%d)`.
   finder imports it anyway when that receipt already proves another purchase.
   Saved vendors live in
   `data/gmail_vendors.json` (`services/gmail_vendors.py`), learned on import.
+- Auto-match touches open statements only: a completed (archived) statement
+  keeps its matches, carried ones included, and its receipts stay out of the
+  pool until it is reopened.
 - Installments: lines ending in `NN/MM` with the same descriptor stem,
   purchase date and count, and amounts within the split's rounding cents,
   are one purchase (`services/statement_installments.py`).
@@ -139,6 +143,8 @@ $(date -v-7d +%Y-%m-%d)`.
   `receipt` ones are learned from matched receipts, only for cut (`-CT`) or
   run-together descriptors. Shown on the Reconcile card; the matching engine
   uses an alias only when the amount fits too. Reports don't use it.
+  Clearing an alias leaves a nameless `cleared` marker so it isn't learned
+  back; deleting the receipt or statement a learned alias came from forgets it.
 - Conta Contábil: company-wide chart (`contas`) + kind → account map
   (`conta_por_tipo`) + default (`conta_contabil`) in `report_profile.json`;
   a report row resolves override (`data/statement_contas.json`, per statement

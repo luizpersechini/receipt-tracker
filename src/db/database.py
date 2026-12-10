@@ -647,12 +647,21 @@ def clear_auto_matches_for_statement(statement_id: int):
     conn.close()
 
 
-def delete_matches_of_kind(match_kind: str) -> int:
-    """Delete every match row of one kind, across statements. Returns rows
-    removed. Used for derived kinds that get recomputed (installment carry)."""
+def delete_matches_of_kind(match_kind: str, statement_ids=None) -> int:
+    """Delete every match row of one kind, across statements (or only on
+    `statement_ids`). Returns rows removed. Used for derived kinds that get
+    recomputed (installment carry)."""
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM matches WHERE match_kind = ?", (match_kind,))
+    if statement_ids is None:
+        cursor.execute("DELETE FROM matches WHERE match_kind = ?", (match_kind,))
+    else:
+        ids = [int(i) for i in statement_ids]
+        marks = ",".join("?" * len(ids)) or "NULL"
+        cursor.execute(
+            f"DELETE FROM matches WHERE match_kind = ? AND statement_id IN ({marks})",
+            (match_kind, *ids),
+        )
     n = cursor.rowcount
     conn.commit()
     conn.close()

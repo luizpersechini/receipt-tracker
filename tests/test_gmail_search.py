@@ -881,3 +881,64 @@ def test_parcela_total_allows_the_rounding_cents(parcela):
     s = {"date": "2026-09-08", "from": "Loja X <vendas@lojax.com.br>", "subject": "Seu pedido", "snippet": "", "attachments": []}
     ev = gs._evidence(_txn("LOJAX 01/03", parcela, **_DOMESTIC), s, "Total do pedido R$ 100,00")
     assert "amount 100.00 found" in ev["reasons"]
+
+
+# ─── inline images: a logo in the layout is not the receipt ─────────────────
+
+
+def _html_with_image(mid, *, disposition="inline", size=2_048, filename="logo.png"):
+    """An HTML e-mail whose body states the receipt and carries one image
+    part, referenced from the HTML by Content-ID."""
+    html = '<img src="cid:img1"><p>Pedido 123 Total R$ 45,90</p>'
+    return {
+        "id": mid,
+        "threadId": f"t{mid}",
+        "internalDate": "1788831858000",
+        "snippet": "Total R$ 45,90",
+        "labelIds": [],
+        "payload": {
+            "mimeType": "multipart/related",
+            "headers": [{"name": "From", "value": "loja@x.com"}, {"name": "Subject", "value": "Seu pedido"}],
+            "parts": [
+                {"mimeType": "text/html", "body": {"data": _b64(html.encode())}},
+                {
+                    "mimeType": "image/png",
+                    "filename": filename,
+                    "headers": [
+                        {"name": "Content-ID", "value": "<img1>"},
+                        {"name": "Content-Disposition", "value": f'{disposition}; filename="{filename}"'},
+                    ],
+                    "body": {"attachmentId": "att-img", "size": size},
+                },
+            ],
+        },
+    }
+
+
+def test_inline_logo_is_not_an_attachment():
+    assert gs.summarize(_html_with_image("m1"), None)["attachments"] == []
+
+
+def test_import_renders_the_body_when_the_only_image_is_a_logo(env, monkeypatch):
+    svc = FakeGmail([_html_with_image("m1")], attachments={("m1", "att-img"): b"PNG"})
+    from src.services import receipt_pdf
+
+    monkeypatch.setattr(receipt_pdf, "is_available", lambda: True)
+    monkeypatch.setattr(receipt_pdf, "render_html_to_pdf", lambda html, **k: b"%PDF rendered")
+    monkeypatch.setattr(gs, "_ocr", lambda p: [{"metadata": {"vendor_name": "Loja"}, "crop": None}])
+    out = gs.import_message("m1", service=svc)
+    assert out["files"][0].endswith(".pdf")
+    assert (settings.receipts_dir / out["files"][0]).read_bytes() == b"%PDF rendered"
+
+
+@pytest.mark.parametrize(
+    "disposition,size,filename",
+    [
+        ("attachment", 2_048, "recibo.png"),  # attached on purpose
+        ("inline", 2_500_000, "IMG_4512.png"),  # a phone photo sent inline
+    ],
+)
+def test_attached_and_photo_images_stay_attachments(disposition, size, filename):
+    atts = gs.summarize(_html_with_image("m1", disposition=disposition, size=size, filename=filename), None)["attachments"]
+    assert [a["filename"] for a in atts] == [filename]
+

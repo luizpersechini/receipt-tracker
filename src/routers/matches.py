@@ -37,14 +37,17 @@ class ManualMatchRequest(BaseModel):
 async def run_match():
     """Match corp-card receipts against statement transactions.
 
-    Manual matches are preserved. We:
-      1. Find every manual match across all statements.
-      2. Wipe ONLY the auto-matches (manual rows stay put).
-      3. Exclude manually-matched receipts from the matching pool.
+    Manual matches are preserved, and a completed (archived) statement is
+    left exactly as it is. We:
+      1. Find every manual match across all statements, and every receipt
+         matched on a completed statement.
+      2. Wipe ONLY the auto-matches of open statements (manual rows and
+         completed statements stay put).
+      3. Exclude those receipts from the matching pool.
       4. Tell the matching engine which transaction_indices to skip per
          statement so it can't re-match a txn that's already manually
-         paired to something else.
-      5. Reset only receipts that AREN'T manually matched.
+         paired to something else; only open statements are offered.
+      5. Reset only receipts that are in the pool.
     """
     try:
         # Invoices a vendor keeps on its website come in first, so they take
@@ -61,14 +64,20 @@ async def run_match():
             return JSONResponse({"success": False, "message": "No corp card receipts to match"})
         if not statements:
             return JSONResponse({"success": False, "message": "No statement uploaded yet"})
+        open_statements = [s for s in statements if not s.get("archived")]
+        if not open_statements:
+            return JSONResponse({"success": False, "message": "No open statement to match"})
 
-        # Collect manual locks BEFORE wiping auto-matches.
+        # Collect manual locks BEFORE wiping auto-matches. A receipt matched
+        # on a completed statement is held there the same way.
         manual_receipt_ids: set[int] = set()
         # statement_id → set of locked transaction_indices
         manual_locked_txns: dict[int, set[int]] = {}
         for statement in statements:
             ms = await asyncio.to_thread(db.get_matches_for_statement, statement["id"])
             for m in ms:
+                if statement.get("archived") and m.get("receipt_id") is not None:
+                    manual_receipt_ids.add(m["receipt_id"])
                 if m.get("match_kind") == "manual":
                     manual_receipt_ids.add(m["receipt_id"])
                     if m.get("transaction_index") is not None:
@@ -76,12 +85,13 @@ async def run_match():
                             m["transaction_index"]
                         )
 
-        for statement in statements:
+        for statement in open_statements:
             await asyncio.to_thread(db.clear_auto_matches_for_statement, statement["id"])
         # Carried installment matches are derived from the real ones: drop
         # them so the engine sees those lines as open, recompute at the end.
         await asyncio.to_thread(statement_installments.clear_carried)
-        # Reset match_status only for receipts NOT pinned by a manual match.
+        # Reset match_status only for receipts NOT held by a manual match or
+        # a completed statement.
         for receipt in receipts:
             if receipt["id"] not in manual_receipt_ids:
                 await asyncio.to_thread(db.update_receipt_match_status, receipt["id"], "pending")
@@ -91,7 +101,7 @@ async def run_match():
         result = await asyncio.to_thread(
             match_receipts_to_statements,
             eligible_receipts,
-            statements,
+            open_statements,
             manual_locked_txns,
             aliases,
         )
