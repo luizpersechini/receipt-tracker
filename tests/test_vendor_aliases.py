@@ -268,3 +268,43 @@ def test_matching_teaches_the_alias_and_unlinking_forgets_it(env):
     c.put("/api/vendor-aliases", json={"descriptor": "FELEMPREEND-CTTOSC", "alias": "FEL (obra)"})
     c.delete(f"/api/matches/{env.get_all_matches()[0]['id']}")
     assert va.alias_for("FELEMPREEND-CTTOSC") == "FEL (obra)"
+
+
+# ─── learned aliases: clearing sticks, deleting the source forgets ─────────
+
+
+@pytest.mark.xfail(strict=True, reason="clearing a learned alias is undone by the next learning pass")
+def test_cleared_learned_alias_is_not_learned_again(store):
+    statements = [_s(1, [_t("FELEMPREEND-CTTOSC", 80.0)])]
+    matches = [_m(1, 10, 1, 0, "FEL Empreendimentos")]
+    assert va.learn_from_matches(statements, matches) == ["FELEMPREENDCTTOSC"]
+    va.set_alias("FELEMPREEND-CTTOSC", "")
+    assert va.learn_from_matches(statements, matches) == []
+    assert va.alias_for("FELEMPREEND-CTTOSC") is None
+
+
+def _taught(env):
+    from fastapi.testclient import TestClient
+
+    from src.main import app
+
+    sid = env.save_statement("f.pdf", "", [_t("FELEMPREEND-CTTOSC", 80.0)])
+    rid = env.save_receipt("r.jpg", "", {"vendor_name": "FEL Empreendimentos", "total_amount": 80.0, "date": "2026-11-10"}, None)
+    c = TestClient(app)
+    assert c.post("/api/match").json()["aliases_learned"] == 1
+    return c, sid, rid
+
+
+@pytest.mark.xfail(strict=True, reason="deleting the receipt that taught an alias leaves the alias behind")
+def test_deleting_the_teaching_receipt_forgets_its_alias(env):
+    c, _, rid = _taught(env)
+    assert c.delete(f"/api/receipts/{rid}").status_code == 200
+    assert va.get_map() == {}
+
+
+@pytest.mark.xfail(strict=True, reason="deleting the statement a match taught from leaves the alias behind")
+def test_deleting_the_statement_forgets_the_aliases_its_matches_taught(env):
+    c, sid, _ = _taught(env)
+    assert c.delete(f"/api/statements/{sid}").status_code == 200
+    assert va.get_map() == {}
+
