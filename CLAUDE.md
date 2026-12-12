@@ -83,6 +83,14 @@ $(date -v-7d +%Y-%m-%d)`.
   cheap default). OCR always stays local either way.
 - Statement estornos/refunds are captured as negative `credit` rows; the
   PDF parser is Itaú-targeted (column-aware, year-boundary rollback)
+- A corporate PDF split per cardholder: every split statement shares the
+  file, so its report's IOF is read from its own cardholder sections only.
+- Reparse refuses a completed statement (409) and an empty parse (422).
+  Rows and matches change in one DB transaction; per-line stores, receipt
+  request marks included, follow their rows or drop.
+- A reimbursement receipt is claimed once: a new report skips receipts on
+  any issued report (completed or not), and a receipt matched to a statement
+  line can't switch to Reimburse (409, unlink first).
 - TypeSafe (Jev) assists, all opt-in and default off: `CATEGORY_BACKEND=typesafe`
   (`services/typesafe_categorizer.py`, batched post-pass over statement lines +
   the OCR invalid/"other" rescue), `SEGMENT_BACKEND=typesafe`

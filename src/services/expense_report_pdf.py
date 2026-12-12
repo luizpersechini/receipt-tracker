@@ -222,6 +222,18 @@ def _extract_iof(statement: dict) -> Optional[float]:
     except Exception as e:  # pragma: no cover — file/fitz issues
         logger.warning("IOF extraction failed for %s: %s", fp, e)
         return None
+    holders = {t.get("cardholder") for t in statement.get("transactions") or []}
+    holders.discard(None)
+    if not holders:
+        return _first_iof(text)
+    # A corporate PDF split per cardholder: every split statement points at
+    # the same file, so read only this statement's own card sections.
+    found = [_first_iof(body) for holder, body in _card_sections(text) if holder in holders]
+    found = [v for v in found if v is not None]
+    return round(sum(found), 2) if found else None
+
+
+def _first_iof(text: str) -> Optional[float]:
     m = _IOF_RE.search(text)
     if not m:
         return None
@@ -230,6 +242,23 @@ def _extract_iof(statement: dict) -> Optional[float]:
         return float(raw)
     except ValueError:
         return None
+
+
+def _card_sections(text: str) -> list[tuple[str, str]]:
+    """Split statement text into (cardholder, section text) at each
+    "NAME (final NNNN)" header, as the parser tags lines. The card's own
+    "Lançamentos no cartão (final NNNN)" subtotal shares that tail and stays
+    inside the section."""
+    from .statement_pdf_parser import _CARDHOLDER_HEADER_RE
+
+    sections: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        hm = _CARDHOLDER_HEADER_RE.match(line.strip())
+        if hm and not hm.group(1).strip().lower().startswith("lançamentos"):
+            sections.append((" ".join(hm.group(1).split()), []))
+        elif sections:
+            sections[-1][1].append(line)
+    return [(holder, "\n".join(lines)) for holder, lines in sections]
 
 
 # ─── Receipt image normalisation ────────────────────────────────────────────
@@ -1044,16 +1073,32 @@ def _assemble_reimbursement(receipts: list, fx_rates: dict | None = None) -> dic
     return {"statement": {"filename": None}, "rows": rows, "iof": None, "receipts": grid}
 
 
+def _ids_on_reimbursement_reports() -> set[int]:
+    """Receipt ids that are a member of some issued reimbursement report."""
+    from . import report_history
+
+    on: set[int] = set()
+    for rec in report_history.list_history():
+        if rec.get("kind") != "reimbursement":
+            continue
+        on.update(int(i) for i in rec.get("receipt_ids") or [])
+    return on
+
+
 def _select_reimbursement_receipts(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     currency: Optional[str] = None,
 ) -> list:
     """The reimbursement-type receipts a report covers: in the optional date
-    range + currency, already-`reimbursed` ones excluded (a completed report
-    already claimed them), sorted chronologically."""
+    range + currency, already-`reimbursed` ones and members of any issued
+    report excluded (a report already claims them), sorted chronologically."""
     receipts = db.get_receipts_by_period(date_from, date_to, "reimbursement")
     receipts = [r for r in receipts if (r.get("match_status") or "") != "reimbursed"]
+    # A receipt on an issued report (completed or not) is already claimed:
+    # one report per receipt, or two open reports would both pay it.
+    claimed = _ids_on_reimbursement_reports()
+    receipts = [r for r in receipts if int(r["id"]) not in claimed]
     if currency:
         cur = currency.upper()
         receipts = [r for r in receipts if (_receipt_meta(r).get("currency") or "").upper() == cur]

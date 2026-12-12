@@ -835,8 +835,23 @@ async def bulk_delete(body: BulkDeleteRequest):
     return JSONResponse({"success": True, "deleted": count})
 
 
+async def _refuse_reimburse_if_matched(receipt_id: int, expense_type) -> None:
+    """A receipt matched to a statement line is already on the card report;
+    switching it to Reimburse would claim it a second time."""
+    if expense_type != "reimbursement":
+        return
+    receipt = await asyncio.to_thread(db.get_receipt_by_id, receipt_id)
+    if not receipt or receipt.get("expense_type") == "reimbursement":
+        return
+    if await asyncio.to_thread(db.receipt_has_matches, receipt_id):
+        raise HTTPException(
+            status_code=409, detail="Matched to a statement line, unlink it first"
+        )
+
+
 @router.patch("/receipts/{receipt_id}/expense-type")
 async def set_expense_type(receipt_id: int, body: ExpenseTypeUpdate):
+    await _refuse_reimburse_if_matched(receipt_id, body.expense_type)
     try:
         changed = await asyncio.to_thread(
             db.update_receipt_expense_type, receipt_id, body.expense_type
@@ -884,6 +899,7 @@ async def edit_receipt(receipt_id: int, body: ReceiptEdit):
             metadata_patch[key] = value
         else:
             column_patch[key] = value
+    await _refuse_reimburse_if_matched(receipt_id, column_patch.get("expense_type"))
 
     try:
         ok = await asyncio.to_thread(
