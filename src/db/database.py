@@ -288,6 +288,16 @@ def update_receipt_expense_type(receipt_id: int, expense_type: str) -> bool:
     return changed
 
 
+def receipt_has_matches(receipt_id: int) -> bool:
+    """Whether the receipt backs any statement line."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT 1 FROM matches WHERE receipt_id = ? LIMIT 1", (receipt_id,))
+    found = cursor.fetchone() is not None
+    conn.close()
+    return found
+
+
 def update_receipt(receipt_id: int, column_patch: dict, metadata_patch: dict) -> bool:
     """
     Apply a partial edit to a receipt. `column_patch` updates top-level columns
@@ -552,18 +562,6 @@ def get_matches_for_statement(statement_id: int) -> list:
     return out
 
 
-def replace_statement_transactions(statement_id: int, transactions: list) -> None:
-    """Overwrite the parsed transactions on a statement (used by re-parse)."""
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE statements SET transactions = ? WHERE id = ?",
-        (json.dumps(transactions), statement_id),
-    )
-    conn.commit()
-    conn.close()
-
-
 def get_statement_by_id(statement_id: int) -> Optional[dict]:
     """Return one statement row (used by /api/statements/{id}/transactions)."""
     conn = get_connection()
@@ -584,13 +582,38 @@ def get_statement_by_id(statement_id: int) -> Optional[dict]:
     return s
 
 
-def remap_matches_for_statement(statement_id: int, mapping: dict) -> dict:
+def reparse_statement_rows(statement_id: int, transactions: list, mapping: Optional[dict]) -> dict:
+    """Save a reparse's rows and, when `mapping` is given, re-key the
+    statement's matches through it, in one transaction: a failure in either
+    leaves both as they were."""
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE statements SET transactions = ? WHERE id = ?",
+            (json.dumps(transactions), statement_id),
+        )
+        stats = {"matches_kept": 0, "matches_dropped": 0, "receipts_released": 0}
+        if mapping is not None:
+            stats = remap_matches_for_statement(statement_id, mapping, conn=conn)
+        conn.commit()
+        return stats
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def remap_matches_for_statement(statement_id: int, mapping: dict, conn=None) -> dict:
     """After a reparse changed row order/count, re-key this statement's
     matches through `mapping` (old transaction_index → new). Matches whose
     old index has no content-identical new row are deleted and their
     receipts released back to 'pending' (unless matched elsewhere).
-    Legacy matches with a NULL index are left untouched."""
-    conn = get_connection()
+    Legacy matches with a NULL index are left untouched. With `conn`, runs
+    inside the caller's transaction and leaves commit to the caller."""
+    own = conn is None
+    if own:
+        conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT id, receipt_id, transaction_index FROM matches WHERE statement_id = ?",
@@ -619,8 +642,9 @@ def remap_matches_for_statement(statement_id: int, mapping: dict) -> dict:
         if cursor.fetchone()[0] == 0:
             cursor.execute("UPDATE receipts SET match_status = 'pending' WHERE id = ?", (rid,))
             released += 1
-    conn.commit()
-    conn.close()
+    if own:
+        conn.commit()
+        conn.close()
     return {"matches_kept": kept, "matches_dropped": dropped, "receipts_released": released}
 
 

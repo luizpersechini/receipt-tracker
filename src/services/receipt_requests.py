@@ -219,6 +219,34 @@ def mark_requested(lines: list[dict], when: Optional[str] = None) -> int:
 
 
 @locked(_path)
+def remap_statement(statement_id: int, mapping: dict) -> None:
+    """Move this statement's requested/dismissed marks with their rows after
+    a reparse (old index -> new). Marks whose row is gone are dropped."""
+    data = _read()
+    sid = str(statement_id)
+    changed = False
+    for key in ("requested", "dismissed"):
+        bucket = (data.get(key) or {}).get(sid)
+        if not bucket:
+            continue
+        moved = {}
+        for idx, when in bucket.items():
+            try:
+                old = int(idx)
+            except (TypeError, ValueError):
+                continue
+            if old in mapping:
+                moved[str(mapping[old])] = when
+        if moved:
+            data[key][sid] = moved
+        else:
+            data[key].pop(sid, None)
+        changed = True
+    if changed:
+        write_json(_path(), data)
+
+
+@locked(_path)
 def dismiss(lines: list[dict], when: Optional[str] = None) -> int:
     """Stop reminding about these (statement_id, index) lines. They stay
     open; only the banner stops counting them."""

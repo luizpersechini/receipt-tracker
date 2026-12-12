@@ -200,6 +200,9 @@ async def reparse_statement(statement_id: int):
     filepath = statement.get("filepath")
     if not filepath:
         raise HTTPException(status_code=400, detail="Statement has no saved file path")
+    if statement.get("archived"):
+        # A completed statement is frozen: its matches are the record.
+        raise HTTPException(status_code=409, detail="Reopen the statement before reparsing")
     try:
         old_txns = statement.get("transactions") or []
         transactions = await asyncio.to_thread(parse_statement, filepath)
@@ -210,13 +213,24 @@ async def reparse_statement(statement_id: int):
         own_holders = {t.get("cardholder") for t in old_txns if t.get("cardholder")}
         if own_holders:
             transactions = [t for t in transactions if t.get("cardholder") in own_holders]
-        await asyncio.to_thread(db.replace_statement_transactions, statement_id, transactions)
+        if not transactions:
+            # An empty parse (password unset, layout change, cardholder filter
+            # matching nothing) would unlink every match. Keep what's there.
+            raise HTTPException(
+                status_code=422, detail="No transactions found; nothing was changed"
+            )
 
         mapping = build_index_mapping(old_txns, transactions)
         identity = len(old_txns) == len(transactions) and all(
             mapping.get(i) == i for i in range(len(old_txns))
         )
-        remap_stats = {"matches_kept": 0, "matches_dropped": 0, "receipts_released": 0}
+        # Rows and matches change together or not at all.
+        remap_stats = await asyncio.to_thread(
+            db.reparse_statement_rows,
+            statement_id,
+            transactions,
+            None if identity else mapping,
+        )
         if not identity:
             from ..services import (
                 statement_categories,
@@ -226,10 +240,8 @@ async def reparse_statement(statement_id: int):
                 statement_notes,
             )
 
-            remap_stats = await asyncio.to_thread(
-                db.remap_matches_for_statement, statement_id, mapping
-            )
             for store in (
+                receipt_requests,
                 statement_notes,
                 statement_labels,
                 statement_categories,
@@ -237,6 +249,8 @@ async def reparse_statement(statement_id: int):
                 statement_contas,
             ):
                 await asyncio.to_thread(store.remap_statement, statement_id, mapping)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("reparse_statement failed")
         raise HTTPException(status_code=500, detail=str(e))
