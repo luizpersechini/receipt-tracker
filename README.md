@@ -83,6 +83,8 @@ key. The ones that change behaviour:
 | `SEGMENT_BACKEND`        | `local`                          | `typesafe` lets Jev decide text-cluster merges on multi-receipt photos       |
 | `GMAIL_FILTER_BACKEND`   | `local`                          | `typesafe` lets Jev decide which Gmail search results are receipts           |
 | `TYPESAFE_API_KEY`       | unset                            | Required for any TypeSafe backend; environment variable only                 |
+| `TYPESAFE_MODEL`         | `jev-1.16.0`                     | Pinned Jev release; `jev-latest` changes with every release                  |
+| `TYPESAFE_BASE_URL`      | `https://api.typesafe.ai`        | API root; `https://api.us.typesafe.ai` keeps processing in the US            |
 | `STATEMENT_PDF_PASSWORD` | unset                            | Opens password-protected statement PDFs                                      |
 | `MAX_UPLOAD_MB`          | `25`                             | Upload size cap                                                              |
 

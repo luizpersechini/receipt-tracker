@@ -107,7 +107,15 @@ class Settings(BaseSettings):
     # Below `typesafe_min_confidence` the keyword heuristic is used instead.
     category_backend: str = "keyword"
     typesafe_api_key: Optional[str] = None  # falls back to the TYPESAFE_API_KEY env var
-    typesafe_model: str = "jev-latest"
+    # Pinned on purpose. `jev-latest` moves to every new release, so a
+    # confidence floor tuned on one version would silently run on another.
+    # jev-1.16.0 is TypeSafe's first long-term-support release. Re-run
+    # scripts/compare_categories.py before changing it (TYPESAFE_MODEL).
+    typesafe_model: str = "jev-1.16.0"
+    # API root (TYPESAFE_BASE_URL). The default host lets the provider pick
+    # the processing region per request; https://api.us.typesafe.ai keeps
+    # processing in the US at a higher token price.
+    typesafe_base_url: str = "https://api.typesafe.ai"
     typesafe_min_confidence: float = 0.7
     # Receipt segmentation: "local" (default) merges text clusters by a fixed
     # gap rule; "typesafe" asks Jev "same receipt or different receipts?" per

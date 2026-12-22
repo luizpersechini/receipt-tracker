@@ -11,6 +11,10 @@ Receipt Tracker is designed to run entirely on the user's machine.
   names, amounts, dates and OCR text lines; Gmail ingest reads Uber receipt
   emails with a read-only scope; FX rates fetch public exchange rates. All are
   off by default.
+- TypeSafe requests go to `TYPESAFE_BASE_URL` (default
+  `https://api.typesafe.ai`, where the provider picks the processing region
+  per request). Set it to `https://api.us.typesafe.ai` to keep processing in
+  the US.
 - `data/` holds the SQLite database, uploaded images, generated reports and
   the cardholder roster (names, cost centres, bank and document numbers). It
   is gitignored and must stay out of any remote.

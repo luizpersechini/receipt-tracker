@@ -30,7 +30,7 @@ from .statement_categories import VALID_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
-API_URL = "https://api.typesafe.ai/v1/systemone"
+API_PATH = "/v1/systemone"
 BATCH_SIZE = 50
 TIMEOUT_S = 60
 
@@ -81,12 +81,22 @@ def _api_key() -> str:
     return key
 
 
+def _api_url() -> str:
+    """Endpoint under the configured API root (`settings.typesafe_base_url`).
+    Plain http is refused so the bearer key never travels unencrypted."""
+    base = (settings.typesafe_base_url or "").strip().rstrip("/")
+    if not base.lower().startswith("https://"):
+        raise TypeSafeError("TYPESAFE_BASE_URL must be an https:// URL")
+    return base + API_PATH
+
+
 def _post(payload: dict) -> dict:
     """Single seam for the HTTP call so tests can stub it. Returns the parsed
     JSON body. Raises TypeSafeError on transport/HTTP failure."""
+    url = _api_url()
     try:
         resp = requests.post(
-            API_URL,
+            url,
             json=payload,
             headers={
                 "Authorization": f"Bearer {_api_key()}",
