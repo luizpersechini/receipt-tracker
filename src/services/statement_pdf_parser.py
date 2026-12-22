@@ -19,7 +19,9 @@ International transactions add 5 more lines after the BRL amount:
 We walk the flattened lines with a small state machine, matching the
 strict international pattern first (8 lines, ends with the FX marker)
 then falling back to the 3-line domestic pattern. The "Pagamentos
-efetuados" section is skipped — those rows aren't merchant purchases.
+efetuados" section is skipped — those rows aren't merchant purchases —
+and so is the "Compras parceladas - próximas faturas" box, which lists
+parcelas due on LATER bills (the current parcela is a normal row).
 
 Transaction shape matches what `parse_statement_csv` produces so the
 matching engine and DB layer don't change:
@@ -55,6 +57,7 @@ logger = logging.getLogger(__name__)
 _HEADER_PAYMENTS = "Pagamentos efetuados"
 _HEADER_DOMESTIC = "Lançamentos: compras e saques"
 _HEADER_INTERNATIONAL = "Lançamentos internacionais"
+_HEADER_FUTURE_INSTALLMENTS = "Compras parceladas - próximas faturas"
 
 # DD/MM on its own line — transaction date marker.
 _DATE_RE = re.compile(r"^(\d{2})/(\d{2})$")
@@ -318,6 +321,20 @@ def _walk_lines(lines: list[str], year: int, post_md: Optional[tuple] = None) ->
         if _HEADER_PAYMENTS in line:
             i += 1
             while i < n and not (_HEADER_DOMESTIC in lines[i] or _HEADER_INTERNATIONAL in lines[i]):
+                i += 1
+            continue
+
+        # The next-bill installments box lists parcelas due on LATER bills,
+        # not charges on this one. It sits after the bill's total and can
+        # run onto the next page; skip to the next section or card.
+        if _HEADER_FUTURE_INSTALLMENTS in line:
+            i += 1
+            while i < n and not (
+                _HEADER_DOMESTIC in lines[i]
+                or _HEADER_INTERNATIONAL in lines[i]
+                or _HEADER_PAYMENTS in lines[i]
+                or _CARDHOLDER_HEADER_RE.match(lines[i].strip())
+            ):
                 i += 1
             continue
 

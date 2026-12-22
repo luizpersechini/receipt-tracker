@@ -123,6 +123,35 @@ def charge_kind(description: Optional[str]) -> Optional[ChargeKind]:
     return next((k for k in CHARGE_KINDS if k.descriptor.search(description or "")), None)
 
 
+# An airline that writes its booking code into the card descriptor
+# ("AZULEW1PUD" = Azul + reservation EW1PUD): the booking email states the
+# code, but often not the parcela (it shows the whole booking, fees included).
+# Airline → sender words of its emails.
+BOOKING_AIRLINES = {"AZUL": ("Azul", ("azul", "voeazul", "tudoazul"))}
+_BOOKING_RE = re.compile(r"^(" + "|".join(BOOKING_AIRLINES) + r")\s*([A-Z0-9]{6})$", re.I)
+
+
+def booking_code(description: Optional[str]) -> Optional[tuple[str, str]]:
+    """(airline, booking code) when the descriptor is an airline's name
+    followed by a 6-character reservation code, else None."""
+    from . import statement_installments
+
+    parsed = statement_installments.parse(description)
+    stem = (parsed[0] if parsed else description or "").strip()
+    m = _BOOKING_RE.match(stem)
+    if not m:
+        return None
+    return BOOKING_AIRLINES[m.group(1).upper()][0], m.group(2).upper()
+
+
+def _booking_senders(description: Optional[str]) -> tuple[str, ...]:
+    """Sender words of the airline in a booking-code descriptor, else ()."""
+    booking = booking_code(description)
+    if not booking:
+        return ()
+    return next(senders for name, senders in BOOKING_AIRLINES.values() if name == booking[0])
+
+
 def _tokens(text: Optional[str]) -> list[str]:
     """Alphabetic words of a descriptor or name, camelCase split, noise and
     1–2 letter fragments dropped, order kept, case-insensitively unique."""
@@ -157,6 +186,9 @@ def charge_words(description: Optional[str], alias: Optional[str] = None) -> lis
     parsed = statement_installments.parse(description)
     stem = parsed[0] if parsed else (description or "")
     stem = stem.replace("-CT", " ")  # the issuer's cut mark, not a word
+    booking = booking_code(description)
+    if booking:
+        stem = booking[0]  # "AZULEW1PUD" names Azul; the rest is a code
     out: list[str] = []
     seen: set[str] = set()
     for w in _tokens(alias) + _tokens(stem):
@@ -192,10 +224,17 @@ def query_for_charge(
     instead (`CHARGE_KINDS`). None when the descriptor names no merchant
     ("EC*CLIENTES")."""
     kind = charge_kind(description)
+    booking = booking_code(description)
     if kind:
         # The descriptor's own words say what was charged, not by whom.
         terms = _tokens(alias)[:QUERY_MAX_WORDS]
         terms.append("from:(" + " OR ".join(kind.senders) + ")")
+    elif booking:
+        # Airline + booking code: the code finds the booking email; the
+        # airline's senders catch one whose indexed text leaves it out.
+        terms = _tokens(alias)[:QUERY_MAX_WORDS]
+        terms.append(booking[1])
+        terms.append("from:(" + " OR ".join(_booking_senders(description)) + ")")
     else:
         words = charge_words(description, alias)[:QUERY_MAX_WORDS]
         terms = list(words)
@@ -921,6 +960,15 @@ def _evidence(
         else:
             kind = None
 
+    booking = booking_code(txn.get("description"))
+    booked = False
+    if booking:
+        code = booking[1]
+        if re.search(rf"\b{code}\b", f"{text} {pdf_text}", re.I):
+            booked = True
+            score += 0.5
+            reasons.append(f"booking code {code} in email")
+
     if summary.get("attachments"):
         score += 0.1
         reasons.append("has attachment")
@@ -931,6 +979,8 @@ def _evidence(
         "reasons": reasons,
         "amount": bool(best),
         "vendor": bool(hit),
+        # The line's booking code is in the email (`booking_code`).
+        "booking": booked,
         # Set when the vendor evidence is only the kind of sender.
         "kind": kind,
     }
@@ -1049,7 +1099,7 @@ def find_for_transactions(
             holds_receipt = bool(summary.get("attachments")) or bool(
                 subject_words.search(summary.get("subject") or "")
             )
-            if not (ev["amount"] or (ev["vendor"] and holds_receipt)):
+            if not (ev["amount"] or ev["booking"] or (ev["vendor"] and holds_receipt)):
                 skipped += 1
                 continue
             cands.append({**summary, "score": ev["score"], "reasons": ev["reasons"]})

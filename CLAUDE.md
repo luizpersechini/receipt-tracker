@@ -82,7 +82,8 @@ $(date -v-7d +%Y-%m-%d)`.
   lets a low-powered machine use a much stronger model (`claude-haiku-4-5` is the
   cheap default). OCR always stays local either way.
 - Statement estornos/refunds are captured as negative `credit` rows; the
-  PDF parser is Itaú-targeted (column-aware, year-boundary rollback)
+  PDF parser is Itaú-targeted (column-aware, year-boundary rollback) and
+  skips the "Compras parceladas - próximas faturas" box (later bills' parcelas)
 - A corporate PDF split per cardholder: every split statement shares the
   file, so its report's IOF is read from its own cardholder sections only.
 - Reparse refuses a completed statement (409) and an empty parse (422).
@@ -118,7 +119,10 @@ $(date -v-7d +%Y-%m-%d)`.
   matches the purchase total give or take the split's rounding cents. A
   descriptor naming a kind of charge
   (`CHARGE_KINDS`, e.g. TAXADEEMBARQUE → airlines) searches that kind's
-  senders. Read-only until import. A small image the HTML shows by
+  senders. An airline descriptor carrying a booking code
+  (`BOOKING_AIRLINES`, e.g. AZULEW1PUD → Azul, EW1PUD) searches the code and
+  the airline's senders; the code in the email lists it without the amount.
+  Read-only until import. A small image the HTML shows by
   Content-ID (a logo) is layout, not an attachment.
 - Gmail search (`services/gmail_search.py`): 60-day default window; hides
   e-mails already in the app by content (`services/gmail_dedupe.py`, checks

@@ -256,6 +256,9 @@ Dispatched by file extension in `statement_parser.parse_statement()`.
     8-line pattern (date / merchant / BRL / city / native amount /
     ccy / USD / "Dólar de Conversão R$ X,XX"), domestic 3-line
     fallback (date / merchant / BRL)
+  - next-bill installments skip: the "Compras parceladas - próximas
+    faturas" box lists parcelas due on LATER bills; it is skipped up to
+    the next section or cardholder header (it can span a page break)
   - estornos/refunds captured as negative `credit` rows (they net the
     report and skip matching) — the bill payment itself stays excluded
   - year inference from the `Postagem: DD/MM/YYYY` header on page 1,

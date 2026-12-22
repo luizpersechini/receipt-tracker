@@ -320,6 +320,14 @@ bilhete, confirmação), with or without an attachment. These are leads at
 30–40% unless the email states the amount. Kinds live in `CHARGE_KINDS`
 in `services/gmail_search.py`, one entry each.
 
+Some airlines write the booking code into the descriptor: `AZULEW1PUD` is
+Azul plus reservation `EW1PUD`. Such a line is searched by its code and the
+airline's senders: `(EW1PUD OR from:(azul OR voeazul OR tudoazul))`. The
+booking email often shows the whole booking (every parcela, the boarding
+fee, every passenger), not the line's amount, so the code in the email is
+evidence on its own (`booking code EW1PUD in email`) and lists it. Airlines
+live in `BOOKING_AIRLINES` in `services/gmail_search.py`; only Azul so far.
+
 An email is listed only when it states the amount, or when it is from the
 merchant and has an attachment or a receipt word in its subject. Being
 near the date is not enough; those are counted and left out. Messages and
