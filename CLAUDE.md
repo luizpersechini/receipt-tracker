@@ -117,7 +117,10 @@ $(date -v-7d +%Y-%m-%d)`.
   matches the purchase total give or take the split's rounding cents. A
   descriptor naming a kind of charge
   (`CHARGE_KINDS`, e.g. TAXADEEMBARQUE → airlines) searches that kind's
-  senders. Read-only until import. A small image the HTML shows by
+  senders. An airline descriptor carrying a booking code
+  (`BOOKING_AIRLINES`, e.g. AZULEW1PUD → Azul, EW1PUD) searches the code and
+  the airline's senders; the code in the email lists it without the amount.
+  Read-only until import. A small image the HTML shows by
   Content-ID (a logo) is layout, not an attachment.
 - Gmail search (`services/gmail_search.py`): 60-day default window; hides
   e-mails already in the app by content (`services/gmail_dedupe.py`, checks

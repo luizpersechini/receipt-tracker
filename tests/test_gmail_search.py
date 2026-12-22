@@ -490,6 +490,47 @@ def test_find_lists_airline_bookings_as_leads_for_a_boarding_fee(monkeypatch):
     assert out[0]["candidates"][0]["score"] == 0.4
 
 
+def test_booking_code_reads_airline_and_locator():
+    assert gs.booking_code("AZULEW1PUD        01/04") == ("Azul", "EW1PUD")
+    assert gs.booking_code("AZUL EW1PUD") == ("Azul", "EW1PUD")
+    assert gs.booking_code("azulew1pud") == ("Azul", "EW1PUD")
+    # no code, a code of the wrong length, another merchant, nothing
+    for d in ("AZUL", "AZULEW1PU", "AZULEW1PUDX", "AZUL VIAGENS", "LOCALIZAFAST3DS 01/03", "", None):
+        assert gs.booking_code(d) is None, d
+
+
+def test_booking_line_searches_its_code_and_the_airline():
+    q = gs.query_for_charge("AZULEW1PUD        01/04", "2026-11-28")
+    assert q == "(EW1PUD OR from:(azul OR voeazul OR tudoazul)) after:2026/11/24 before:2026/12/09"
+    assert "AZULEW" not in q and "OR PUD" not in q
+    # an alias still leads
+    assert gs.query_for_charge("AZULEW1PUD", None, "Azul trip").startswith("(Azul OR trip OR EW1PUD OR from:(azul ")
+
+
+def test_booking_code_in_email_is_evidence_without_the_amount():
+    # a domestic line: the booking total (fees included) is no amount match
+    line = _txn("AZULEW1PUD        01/04", 815.29, "2026-11-28", section="domestic", original_currency="BRL")
+    booking = {"date": "2026-12-02", "from": "Azul <noreply@voeazul-news.com.br>", "subject": "Reserva EW1PUD realizada com sucesso", "snippet": "", "attachments": []}
+    ev = gs._evidence(line, booking, "Total da compra R$ 3.451,32")
+    assert ev["booking"] and ev["vendor"] and not ev["amount"]
+    assert "booking code EW1PUD in email" in ev["reasons"] and '"azul" in sender/subject' in ev["reasons"]
+    assert ev["score"] == 0.8
+    # another booking from the same airline carries no code evidence
+    other = {**booking, "subject": "Reserva SRBG8K realizada com sucesso"}
+    ev = gs._evidence(line, other, "")
+    assert not ev["booking"] and ev["vendor"] and ev["score"] < 0.5
+
+
+def test_find_lists_the_booking_email_for_an_airline_parcela(monkeypatch):
+    booking = _msg("b1", subject="Reserva EW1PUD realizada com sucesso", sender="Azul <noreply@voeazul-news.com.br>", html="<p>Total da compra R$ 3.451,32</p>")
+    change = _msg("c1", subject="Temos uma informação importante sobre o seu voo", sender="Azul <noreply@voeazul-news.com.br>", html="<p>alteração</p>")
+    svc = FakeGmail([booking, change])
+    seen = _by_query(monkeypatch, words=["b1", "c1"])
+    out = gs.find_for_transactions({"id": 1, "transactions": [_txn("AZULEW1PUD        01/04", 815.29, "2026-11-28")]}, [0], service=svc)
+    assert seen[0].startswith("(EW1PUD OR from:(azul ")
+    assert [c["id"] for c in out[0]["candidates"]] == ["b1"] and out[0]["skipped"] == 1
+
+
 def _tiny_pdf(text="Receipt R$ 550,00") -> bytes:
     import fitz
 
