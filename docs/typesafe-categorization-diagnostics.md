@@ -117,7 +117,8 @@ as fallback, and enough volume that "other"/unknown is costing manual work.
    to config; key from env only; document the flag in `.env.example`.
 2. Write `<thing>_typesafe.py`: build state + one `choice` per item with
    path-referenced instructions and contrastive criteria; POST to
-   `https://api.typesafe.ai/v1/systemone` with `model: "jev-latest"` and
+   `<TYPESAFE_BASE_URL>/v1/systemone` with a pinned `model` (this project
+   uses `jev-1.16.0`; `jev-latest` changes with every release) and
    `Authorization: Bearer <key>`; map `answers[qid].choice/confidence/
 probabilities` back by position; chunk at 50; single `_post` seam.
 3. Add `pick_or_fallback(result, fallback)` with a configurable floor; log

@@ -191,3 +191,44 @@ def test_statement_postpass_uses_typesafe_above_floor_only(enabled, monkeypatch)
     spp._apply_typesafe_categories(txns)
     assert txns[0]["category"] == "lodging"  # confident → used
     assert txns[1]["category"] == "transportation"  # 0.4 < 0.7 → keyword kept
+
+
+# ─── Model pin and API root ─────────────────────────────────────────────────
+
+
+def test_default_model_is_a_pinned_release():
+    from src.config import Settings
+
+    default = Settings.model_fields["typesafe_model"].default
+    assert default.startswith("jev-")
+    assert "latest" not in default  # an alias would move under the confidence floor
+
+
+class _Resp:
+    status_code = 200
+
+    def json(self):
+        return {"answers": {}, "usage": {}}
+
+
+def test_post_uses_the_configured_api_root(enabled, monkeypatch):
+    seen = {}
+
+    def fake_post(url, **kwargs):
+        seen["url"] = url
+        return _Resp()
+
+    monkeypatch.setattr(settings, "typesafe_base_url", "https://api.us.typesafe.ai/")
+    monkeypatch.setattr(ts.requests, "post", fake_post)
+    ts._post({"state": {}, "questions": {}})
+    assert seen["url"] == "https://api.us.typesafe.ai/v1/systemone"
+
+
+def test_post_refuses_a_plain_http_api_root(enabled, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("no request may go out over plain http")
+
+    monkeypatch.setattr(settings, "typesafe_base_url", "http://api.typesafe.ai")
+    monkeypatch.setattr(ts.requests, "post", fail)
+    with pytest.raises(ts.TypeSafeError):
+        ts._post({"state": {}, "questions": {}})

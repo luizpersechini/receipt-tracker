@@ -99,7 +99,9 @@ $(date -v-7d +%Y-%m-%d)`.
   `TYPESAFE_MIN_CONFIDENCE`) and `GMAIL_FILTER_BACKEND=typesafe`
   (`services/typesafe_gmail_filter.py`, receipt / payment notice / neither per
   Gmail search result; sends sender, subject, snippet and attachment names).
-  Key via `TYPESAFE_API_KEY` env only. Every
+  Key via `TYPESAFE_API_KEY` env only. The model is pinned
+  (`TYPESAFE_MODEL`, default `jev-1.16.0`, never `jev-latest`) and the API
+  root is `TYPESAFE_BASE_URL`. Every
   failure keeps the local result; tests stub the single `_post` seam and
   assert the default backends never call out. Evidence + recipe in
   `docs/typesafe-categorization-diagnostics.md`.
