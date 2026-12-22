@@ -82,7 +82,8 @@ $(date -v-7d +%Y-%m-%d)`.
   lets a low-powered machine use a much stronger model (`claude-haiku-4-5` is the
   cheap default). OCR always stays local either way.
 - Statement estornos/refunds are captured as negative `credit` rows; the
-  PDF parser is Itaú-targeted (column-aware, year-boundary rollback)
+  PDF parser is Itaú-targeted (column-aware, year-boundary rollback) and
+  skips the "Compras parceladas - próximas faturas" box (later bills' parcelas)
 - A corporate PDF split per cardholder: every split statement shares the
   file, so its report's IOF is read from its own cardholder sections only.
 - Reparse refuses a completed statement (409) and an empty parse (422).

@@ -447,3 +447,114 @@ def test_ifood_statement_descriptors_are_meals():
     assert _guess_category("IFD*iFood") == "meals"
     assert _guess_category("IFD*VARANDA1389DELIV") == "meals"
     assert _guess_category("IFD*FRUTAFAST BAR E LA") == "meals"
+
+
+# ─── Next-bill installments box ────────────────────────────────────────────
+
+
+def _write_pages(path: Path, pages: list[list[str]]) -> None:
+    """Like `_write_pdf`, one page per list."""
+    doc = fitz.open()
+    for lines in pages:
+        page = doc.new_page(width=400, height=12 + 14 * len(lines))
+        y = 20
+        for line in lines:
+            page.insert_text((30, y), line, fontsize=10)
+            y += 14
+    doc.save(str(path))
+    doc.close()
+
+
+def test_skips_next_bill_installments_box(tmp_path):
+    """Itaú lists the parcelas due on LATER bills in a "Compras parceladas -
+    próximas faturas" box after the bill's total. They are not charges on
+    this bill: only the current parcela (01/04) is, and the box may run
+    onto the next page, where its header repeats above the summary."""
+    pdf = tmp_path / "with_future_parcelas.pdf"
+    _write_pages(
+        pdf,
+        [
+            [
+                "Postagem: 06/12/2026",
+                "Lançamentos: compras e saques",
+                "DATA",
+                "VALOR EM R$",
+                "28/11",
+                "AZULEW1PUD        01/04",
+                "815,29",
+                "18/11",
+                "DL          *UberRides",
+                "35,98",
+                "Total dos lançamentos atuais",
+                "851,27",
+                "Compras parceladas - próximas faturas",
+                "DATA",
+                "ESTABELECIMENTO",
+                "VALOR EM R$",
+                "06/11",
+                "LOCALIZAFAST3DS   02/03",
+                "493,83",
+                "28/11",
+                "AZULEW1PUD        02/04",
+                "815,29",
+                "Continua...",
+            ],
+            [
+                "Compras parceladas - próximas faturas",
+                "DATA",
+                "ESTABELECIMENTO",
+                "VALOR EM R$",
+                "06/11",
+                "LOCALIZAFAST3DS   03/03",
+                "493,83",
+                "Próxima fatura",
+                "1.309,12",
+                "Total para próximas faturas",
+                "3.433,53",
+            ],
+        ],
+    )
+    txns = parse_statement_pdf(str(pdf))
+    assert [(t["description"], t["amount"]) for t in txns] == [
+        ("AZULEW1PUD        01/04", 815.29),
+        ("DL          *UberRides", 35.98),
+    ]
+
+
+def test_charges_after_the_installments_box_are_still_parsed(tmp_path):
+    """The skip ends at the next section or cardholder header, so a card
+    listed after the box keeps its charges."""
+    pdf = tmp_path / "box_then_card.pdf"
+    _write_pdf(
+        pdf,
+        [
+            "Postagem: 06/12/2026",
+            "Lançamentos: compras e saques",
+            "TONY LIMA (final 9218)",
+            "26/11",
+            "CURB PHL TAXI",
+            "223,67",
+            "Compras parceladas - próximas faturas",
+            "06/11",
+            "LOCALIZAFAST3DS   02/03",
+            "493,83",
+            "LUIZ PERSECHINI (final 2928)",
+            "30/11",
+            "SAMSUNG DIAMOND MALL",
+            "549,00",
+            "Compras parceladas - próximas faturas",
+            "28/11",
+            "AZULEW1PUD        02/04",
+            "815,29",
+            "Lançamentos internacionais",
+            "17/11",
+            "POSTO ROMA  -CT",
+            "101,39",
+        ],
+    )
+    txns = parse_statement_pdf(str(pdf))
+    assert [(t.get("cardholder"), t["description"]) for t in txns] == [
+        ("TONY LIMA", "CURB PHL TAXI"),
+        ("LUIZ PERSECHINI", "SAMSUNG DIAMOND MALL"),
+        ("LUIZ PERSECHINI", "POSTO ROMA  -CT"),
+    ]
